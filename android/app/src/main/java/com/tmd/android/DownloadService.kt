@@ -114,7 +114,11 @@ class DownloadService : Service() {
         goForeground()
 
         if (intent?.action == ACTION_STOP) {
-            stopIfIdle()
+            // Off the main looper: hasActiveDownload() crosses into Python and
+            // takes the GIL, which a running download holds in bursts. Same
+            // ANR reasoning as readProgress() (see the worker comment above).
+            // stopForeground/stopSelf are safe from any thread.
+            worker.post { stopIfIdle() }
             return START_STICKY
         }
 
