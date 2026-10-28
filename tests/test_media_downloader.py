@@ -1528,10 +1528,8 @@ class RetryBatchTestCase(unittest.TestCase):
 
 @mock.patch("media_downloader.get_extension", new=get_extension)
 @mock.patch("module.pyrogram_extension.get_extension", new=get_extension)
-@mock.patch("media_downloader.fetch_message", new=new_fetch_message)
-@mock.patch("media_downloader.RETRY_TIME_OUT", new=0)
-class ResumeDownloadTestCase(unittest.TestCase):
-    """A download continues from what the temp file already holds."""
+class ResumeFixtures:
+    """Temp dir, message and client helpers for streaming-download tests."""
 
     CHUNK = 1024 * 1024
 
@@ -1606,6 +1604,12 @@ class ResumeDownloadTestCase(unittest.TestCase):
 
         client.stream_media = mock.MagicMock(side_effect=stream_media)
         return client
+
+
+@mock.patch("media_downloader.fetch_message", new=new_fetch_message)
+@mock.patch("media_downloader.RETRY_TIME_OUT", new=0)
+class ResumeDownloadTestCase(ResumeFixtures, unittest.TestCase):
+    """A download continues from what the temp file already holds."""
 
     def test_resumes_from_existing_temp_offset(self):
         chunk = self.CHUNK
@@ -1697,15 +1701,18 @@ class ResumeDownloadTestCase(unittest.TestCase):
 
 
 @mock.patch("media_downloader.fetch_message", new=new_fetch_message)
-class DownloadJournalHookTestCase(ResumeDownloadTestCase):
+@mock.patch("media_downloader.RETRY_TIME_OUT", new=0)
+class DownloadJournalHookTestCase(ResumeFixtures, unittest.TestCase):
     """The loop reports each download to `app.on_download_start`, if set."""
 
     def setUp(self):
         super().setUp()
         app.on_download_start = None
+        app.on_download_end = None
 
     def tearDown(self):
         app.on_download_start = None
+        app.on_download_end = None
         super().tearDown()
 
     def test_download_marks_running_in_journal(self):
@@ -1730,6 +1737,87 @@ class DownloadJournalHookTestCase(ResumeDownloadTestCase):
         hook.assert_called_once()
         self.assertEqual(status, DownloadStatus.SuccessDownload)
         self.assertEqual(os.path.getsize(file_name), 2 * self.CHUNK)
+
+    def test_end_hook_fires_after_success(self):
+        message = self._message(6004, self.CHUNK)
+        events = []
+        app.on_download_start = lambda *args: events.append("start")
+        app.on_download_end = lambda: events.append("end")
+
+        client = self._streaming_client([b"y" * self.CHUNK])
+        status, _ = self._download(client, message)
+
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
+        self.assertEqual(events, ["start", "end"])
+
+    def test_end_hook_fires_when_retries_are_exhausted(self):
+        message = self._message(6005, self.CHUNK)
+        events = []
+        app.on_download_end = lambda: events.append("end")
+
+        client = self._streaming_client(
+            *[[TypeError("timeout")] for _ in range(3)]
+        )
+        status, _ = self._download(client, message)
+
+        self.assertEqual(status, DownloadStatus.FailedDownload)
+        self.assertEqual(events, ["end"])
+
+    def test_end_hook_waits_for_the_last_concurrent_download(self):
+        events = []
+        app.on_download_end = lambda: events.append("end")
+        first = self._message(6006, self.CHUNK)
+        second = self._message(6007, self.CHUNK)
+        gate = asyncio.Event()
+
+        async def slow_stream_client():
+            client = self._streaming_client([b"y" * self.CHUNK])
+            real = client.stream_media
+
+            def stream_media(*args, **kwargs):
+                inner = real(*args, **kwargs)
+
+                async def generator():
+                    await gate.wait()
+                    async for chunk in inner:
+                        yield chunk
+
+                return generator()
+
+            client.stream_media = stream_media
+            return client
+
+        async def scenario():
+            slow = asyncio.ensure_future(
+                async_download_media(
+                    await slow_stream_client(), first, ["video"], {"video": ["all"]}, -123
+                )
+            )
+            await asyncio.sleep(0.1)
+            await async_download_media(
+                self._streaming_client([b"y" * self.CHUNK]),
+                second,
+                ["video"],
+                {"video": ["all"]},
+                -123,
+            )
+            events.append("second done")
+            gate.set()
+            await slow
+
+        self.loop.run_until_complete(scenario())
+        self.assertEqual(events, ["second done", "end"])
+
+    def test_raising_end_hook_does_not_alter_download(self):
+        message = self._message(6008, self.CHUNK)
+        app.on_download_end = mock.MagicMock(side_effect=OSError("disk full"))
+
+        client = self._streaming_client([b"y" * self.CHUNK])
+        status, file_name = self._download(client, message)
+
+        app.on_download_end.assert_called_once()
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
+        self.assertEqual(os.path.getsize(file_name), self.CHUNK)
 
     def test_no_hook_is_a_no_op(self):
         message = self._message(6003, self.CHUNK)

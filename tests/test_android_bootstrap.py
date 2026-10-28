@@ -126,6 +126,7 @@ class AndroidBootstrapTestCase(unittest.TestCase):
         self._boot()
         hook = media_downloader.app.on_download_start
         self.addCleanup(setattr, media_downloader.app, "on_download_start", None)
+        self.addCleanup(setattr, media_downloader.app, "on_download_end", None)
         self.assertIsNotNone(hook)
         hook(5, 6, "trip.mp4")
         interrupted = android_main.journal().last_interrupted()
@@ -133,6 +134,8 @@ class AndroidBootstrapTestCase(unittest.TestCase):
             (interrupted.chat_id, interrupted.message_id, interrupted.file_name),
             (5, 6, "trip.mp4"),
         )
+        media_downloader.app.on_download_end()
+        self.assertIsNone(android_main.journal().last_interrupted())
 
     def test_journal_marks_are_contained(self):
         self._boot()

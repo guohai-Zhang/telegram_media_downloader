@@ -417,6 +417,8 @@ class Application:
         # Called as (chat_id, message_id, file_name) when a file starts
         # downloading. The entry point may inject one; None means no-op.
         self.on_download_start: Optional[Callable[[int, int, str], None]] = None
+        # Called with no arguments once no download is in flight any more.
+        self.on_download_end: Optional[Callable[[], None]] = None
 
         self.total_download_task = 0
 

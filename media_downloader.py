@@ -64,6 +64,8 @@ _backup_task: Optional[asyncio.Task] = None
 _backup_only = False
 # videos this run skipped, per chat: {chat key: {"chat", "duplicate", ...}}
 _skip_stats: dict = {}
+# downloads between their start and end hooks; the end hook fires at zero
+_active_downloads = 0
 
 logging.getLogger("pyrogram.session.session").addFilter(LogFilter())
 logging.getLogger("pyrogram.client").addFilter(LogFilter())
@@ -538,6 +540,8 @@ def _notify_download_start(chat_id: int, message_id: int, ui_file_name: str):
 
     A hook failure is logged and dropped: it must never abort a download.
     """
+    global _active_downloads  # pylint: disable = global-statement
+    _active_downloads += 1
     hook = app.on_download_start
     if hook is None:
         return
@@ -545,6 +549,26 @@ def _notify_download_start(chat_id: int, message_id: int, ui_file_name: str):
         hook(chat_id, message_id, os.path.basename(ui_file_name))
     except Exception as e:  # pylint: disable = W0703
         logger.warning(f"on_download_start hook failed: {e}")
+
+
+def _notify_download_end():
+    """Tell the injected `app.on_download_end` hook when the last download ends.
+
+    Runs however a download ends (success, retries exhausted, Stop), but
+    never when the process is killed: that is what the run journal detects.
+    A download that fails after its retries is over and was reported as
+    failed, so it too retires the journal entry. Hook failures are logged
+    and dropped.
+    """
+    global _active_downloads  # pylint: disable = global-statement
+    _active_downloads = max(0, _active_downloads - 1)
+    hook = app.on_download_end
+    if _active_downloads or hook is None:
+        return
+    try:
+        hook()
+    except Exception as e:  # pylint: disable = W0703
+        logger.warning(f"on_download_end hook failed: {e}")
 
 
 # pylint: disable = R0911,R1702
@@ -738,6 +762,7 @@ async def download_media(
 
         return DownloadStatus.FailedDownload, None
     finally:
+        _notify_download_end()
         # also runs when Stop cancels the task, so the claim never outlives it
         if reserved:
             if downloaded:
