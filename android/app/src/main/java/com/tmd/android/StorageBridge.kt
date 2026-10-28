@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -269,4 +270,34 @@ object StorageBridge {
     @Suppress("DEPRECATION")
     @JvmStatic
     fun saveRoot(): File = File(Environment.getExternalStorageDirectory(), SAVE_DIR_NAME)
+
+    // ---------------------------------------------------------- media index
+
+    /**
+     * Register one finished file with the system media library.
+     *
+     * Writing a file into shared storage by path does not add it to
+     * MediaStore - the index is only updated for writes that go through the
+     * MediaStore API or for files the scanner is told about. Without this
+     * call the downloads exist on disk but no gallery or video player can
+     * see them, which is precisely what the user asked not to happen.
+     *
+     * `MediaScannerConnection.scanFile` is asynchronous: it hands the path to
+     * the system scanner service and returns. The scanner reads the file to
+     * determine its MIME type, so passing null for mimeTypes is correct here
+     * - the extension-based guess the app could make would be worse. Calling
+     * it twice for the same path updates the existing row rather than adding
+     * a second one, so this is idempotent even without the Python-side
+     * de-duplication; that de-duplication exists to avoid the needless IPC
+     * and re-read, not to keep the index correct.
+     *
+     * Called from Python through `android_main.enable_media_scan`, which is
+     * the only place that knows this object exists. Business code never does.
+     */
+    @JvmStatic
+    fun scanFile(context: Context, path: String) {
+        MediaScannerConnection.scanFile(
+            context.applicationContext, arrayOf(path), null, null
+        )
+    }
 }

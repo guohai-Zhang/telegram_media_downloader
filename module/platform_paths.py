@@ -5,8 +5,11 @@ directories through `overrides`, keyed by the `Paths` field names.
 """
 
 import os
+from collections import OrderedDict
 from dataclasses import dataclass, fields
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
+
+from loguru import logger
 
 APP_DIR_NAME = "TelegramMediaDownloader"
 
@@ -53,3 +56,53 @@ def resolve(
         temp_dir=overrides.get("temp_dir") or os.path.join(data_dir, "temp"),
         log_dir=overrides.get("log_dir") or os.path.join(data_dir, "log"),
     )
+
+
+class MediaScanner:
+    """De-duplicating adapter around a platform media-library registration.
+
+    A finished download is handed to `scan` exactly once per path, so the
+    gallery never ends up with two records for one file. Both a resumed
+    download that finally completes and a plain re-download of the same
+    message reach the completion callback with the same final path, which
+    is why the de-duplication lives here rather than at the call site.
+
+    The memory of what has been scanned is a bounded FIFO, not an unbounded
+    set: the process backing this is a foreground service that can live for
+    days, and an unbounded set would grow with every file it ever writes.
+    The bound costs nothing in correctness - re-registering a path the
+    scanner already knows updates the existing MediaStore row instead of
+    adding a second one - and it buys the opposite behaviour where it is
+    wanted: a file re-downloaded long after the first copy, with different
+    bytes, gets re-scanned so the gallery shows the new content.
+
+    A scan that raises is logged here and the path is *not* remembered, so
+    the next completion of that path tries again. The caller's hook wrapper
+    contains failures as well; this layer catches them too so that a failed
+    scan cannot be mistaken for a successful one and suppressed forever.
+
+    Parameters
+    ----------
+    scan: Callable[[str], None]
+        Registers one existing file with the platform media library.
+    remember: int
+        How many recently scanned paths to suppress repeats for.
+    """
+
+    def __init__(self, scan: Callable[[str], None], remember: int = 512):
+        self._scan = scan
+        self._remember = remember
+        self._seen: "OrderedDict[str, None]" = OrderedDict()
+
+    def __call__(self, path: str) -> None:
+        """Register `path`, unless it was registered a moment ago."""
+        if path in self._seen:
+            return
+        try:
+            self._scan(path)
+        except Exception as e:  # pylint: disable = broad-except
+            logger.warning(f"media scan failed for {path}: {e}")
+            return
+        self._seen[path] = None
+        while len(self._seen) > self._remember:
+            self._seen.popitem(last=False)

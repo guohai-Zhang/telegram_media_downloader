@@ -14,6 +14,7 @@ android {
         targetSdk 34
         versionCode 1
         versionName "1.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             // Chaquopy publishes prebuilt wheels (TgCrypto, pycryptodome) for
@@ -111,4 +112,10 @@ dependencies {
     // An implicit system broadcast would publish the token app-wide, and on
     // Android the token guards every route the server has.
     implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.0.0'
+
+    // On-device test of the media-library registration. It has to run on a
+    // device because MediaStore and MediaScannerConnection have no desktop
+    // equivalent; the Python half is covered by the pytest suite.
+    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
+    androidTestImplementation 'androidx.test:runner:1.5.2'
 }

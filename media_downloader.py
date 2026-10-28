@@ -192,6 +192,25 @@ def _move_to_download_path(temp_download_path: str, download_path: str):
     directory, _ = os.path.split(download_path)
     os.makedirs(directory, exist_ok=True)
     shutil.move(temp_download_path, download_path)
+    _notify_file_saved(download_path)
+
+
+def _notify_file_saved(download_path: str):
+    """Tell the injected `app.on_file_saved` hook a file reached its final path.
+
+    Only completed files that have been moved out of the temp directory get
+    here, which is what keeps half-written downloads out of the gallery. A
+    hook failure is logged and dropped: a file that the media library never
+    learned about is still a file the user has, and must never fail or
+    abort the download that produced it.
+    """
+    hook = app.on_file_saved
+    if hook is None:
+        return
+    try:
+        hook(download_path)
+    except Exception as e:  # pylint: disable = W0703
+        logger.warning(f"on_file_saved hook failed: {e}")
 
 
 def _check_timeout(retry: int, _: int):

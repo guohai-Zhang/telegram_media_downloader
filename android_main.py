@@ -102,6 +102,36 @@ def interrupted_notice() -> Optional[str]:
     return _interrupted_notice
 
 
+def enable_media_scan(context: Any) -> None:
+    """Make finished downloads visible in the phone's gallery.
+
+    Called by the native layer after `start`, with the Service as context.
+    This is the whole of the platform difference: the download loop calls a
+    nullable `app.on_file_saved` hook, the desktop leaves it None, and here
+    - in the adapter, the only module that may know Android exists - it is
+    pointed at MediaScannerConnection through StorageBridge.
+
+    `java.jclass` only exists under Chaquopy, so the import is local: the
+    desktop never calls this function and must never fail importing this
+    module because of it. Wiring failures are logged and swallowed, since
+    an app that downloads but does not update the gallery is still far more
+    use than one that refuses to boot.
+    """
+    # pylint: disable = import-outside-toplevel
+    try:
+        from java import jclass  # type: ignore
+
+        import media_downloader
+
+        bridge = jclass("com.tmd.android.StorageBridge")
+        media_downloader.app.on_file_saved = platform_paths.MediaScanner(
+            lambda path: bridge.scanFile(context, path)
+        )
+        logger.info("media scan hook enabled")
+    except Exception as e:  # pylint: disable = broad-except
+        logger.warning(f"media scan hook not enabled: {e}")
+
+
 def _add_log_file(log_dir: str, level: Any) -> int:
     """Add the tdl.log sink (rotated like the CLI's) and return its loguru id."""
     sink_id: int = logger.add(

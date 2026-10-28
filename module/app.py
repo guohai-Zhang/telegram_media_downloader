@@ -419,6 +419,11 @@ class Application:
         self.on_download_start: Optional[Callable[[int, int, str], None]] = None
         # Called with no arguments once no download is in flight any more.
         self.on_download_end: Optional[Callable[[], None]] = None
+        # Called with the final path of a completed file, right after it is
+        # moved into the save tree. Android registers it with the system
+        # media library so it shows up in the gallery; None means no-op,
+        # which is what the desktop leaves it as.
+        self.on_file_saved: Optional[Callable[[str], None]] = None
 
         self.total_download_task = 0
 

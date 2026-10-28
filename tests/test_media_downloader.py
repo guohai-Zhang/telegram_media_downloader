@@ -1824,3 +1824,48 @@ class DownloadJournalHookTestCase(ResumeFixtures, unittest.TestCase):
         client = self._streaming_client([b"y" * self.CHUNK])
         status, _ = self._download(client, message)
         self.assertEqual(status, DownloadStatus.SuccessDownload)
+
+
+@mock.patch("media_downloader.fetch_message", new=new_fetch_message)
+@mock.patch("media_downloader.RETRY_TIME_OUT", new=0)
+class FileSavedHookTestCase(ResumeFixtures, unittest.TestCase):
+    """The loop reports the final path to `app.on_file_saved`, if set."""
+
+    def setUp(self):
+        super().setUp()
+        app.on_file_saved = None
+
+    def tearDown(self):
+        app.on_file_saved = None
+        super().tearDown()
+
+    def test_completed_download_reports_its_final_path(self):
+        message = self._message(6101, self.CHUNK)
+        saved = []
+        app.on_file_saved = saved.append
+
+        client = self._streaming_client([b"y" * self.CHUNK])
+        status, file_name = self._download(client, message)
+
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
+        # the final path, never the temp one: a partial file must not reach
+        # the gallery
+        self.assertEqual(saved, [file_name])
+        self.assertNotIn(app.temp_save_path, saved[0])
+
+    def test_raising_hook_does_not_alter_download(self):
+        message = self._message(6102, self.CHUNK)
+        app.on_file_saved = mock.MagicMock(side_effect=OSError("no scanner"))
+
+        client = self._streaming_client([b"y" * self.CHUNK])
+        status, file_name = self._download(client, message)
+
+        app.on_file_saved.assert_called_once()
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
+        self.assertEqual(os.path.getsize(file_name), self.CHUNK)
+
+    def test_no_hook_is_a_no_op(self):
+        message = self._message(6103, self.CHUNK)
+        client = self._streaming_client([b"y" * self.CHUNK])
+        status, _ = self._download(client, message)
+        self.assertEqual(status, DownloadStatus.SuccessDownload)

@@ -162,6 +162,11 @@ class DownloadService : Service() {
             }
             val port = main.callAttr("start", pyOverrides).toInt()
             val token = main.callAttr("token").toString()
+            // After start, because it needs the Application object start
+            // creates. Downloads only begin on a request from the UI, which
+            // cannot arrive before the endpoint is broadcast below, so the
+            // hook is always in place before the first file is saved.
+            main.callAttr("enable_media_scan", this)
 
             endpoint = Endpoint(port, token)
             Log.i(TAG, "python up on 127.0.0.1:$port")
