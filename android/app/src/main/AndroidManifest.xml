@@ -43,6 +43,38 @@
     -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!--
+      Package visibility (Android 11+ / targetSdk 30+).
+
+      Without this, PackageManager.resolveActivity against an explicit
+      component in another app returns null whether or not that app is
+      installed, and StorageBridge.autoStartIntent's whole candidate list
+      becomes dead code - on a real OnePlus the "auto-start" button would
+      always fall back to instruction text. The failure is silent and
+      invisible on an AOSP emulator, where null is the correct answer anyway
+      because none of these packages exist.
+
+      Declared as explicit <package> entries rather than QUERY_ALL_PACKAGES:
+      these are the only foreign packages the app ever looks up, and
+      QUERY_ALL_PACKAGES is both far broader than needed and policy-
+      restricted. The list must stay in sync with autoStartIntent's
+      candidates.
+
+      No <queries> entry is needed for the Settings deep links: those are
+      implicit intents to system components, which package visibility exempts.
+    -->
+    <queries>
+        <!-- OnePlus / OPPO - ColorOS and OxygenOS, the target device. -->
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.oplus.battery" />
+        <package android:name="com.oppo.safe" />
+        <!-- Other ROMs that kill background work the same way. -->
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.samsung.android.lool" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:label="TMD"

@@ -70,11 +70,23 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // All-files access can be revoked from Settings at any time, including
-        // while this Activity sits in the recents stack. Without it the
-        // download loop cannot write its save tree, so bounce back to
-        // onboarding rather than show a UI whose every action would fail.
-        if (!StorageBridge.hasAllFilesAccess(this)) {
+        // Storage is re-checked on every entry into this screen, not only on
+        // the one through onboarding: the service's notification PendingIntent
+        // opens MainActivity directly, so this is a third entry route that
+        // onboarding's gate never sees. The checks must therefore be the same
+        // pair onboarding applies - the permission AND an actual write probe -
+        // or a user arriving from the notification with the permission held
+        // and the volume unmounted would reach the WebView and start the
+        // service against an unwritable save_path: exactly the silent download
+        // failure the gate exists to prevent.
+        //
+        // This covers entry, not the whole lifetime: a revocation while this
+        // Activity is already foregrounded is not noticed here. In practice
+        // toggling the appop restarts the process, which brings us back
+        // through onCreate.
+        if (!StorageBridge.hasAllFilesAccess(this) ||
+            StorageBridge.saveRootProblem() != null
+        ) {
             startActivity(Intent(this, OnboardingActivity::class.java))
             finish()
             return

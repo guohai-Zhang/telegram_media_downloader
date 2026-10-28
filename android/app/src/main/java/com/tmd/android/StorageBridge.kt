@@ -107,6 +107,13 @@ object StorageBridge {
      * restricted on Google Play, which does not apply here: this build is
      * sideloaded. If the ROM has removed it (some do), the user is sent to the
      * optimization list and finds the app there by hand.
+     *
+     * There is deliberately no third fallback to ACTION_APPLICATION_DETAILS_
+     * SETTINGS. That Intent always resolves, so adding it would guarantee this
+     * function never returns null - and a button labelled "open battery
+     * settings" would silently land the user on the generic app info page
+     * with no explanation of what to do there. Returning null instead lets the
+     * caller print the manual path, which is more use than the wrong screen.
      */
     @JvmStatic
     fun batteryOptimizationIntent(context: Context): Intent? {
@@ -116,7 +123,6 @@ object StorageBridge {
             context,
             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg),
             Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg),
         )
     }
 
@@ -137,6 +143,13 @@ object StorageBridge {
      * Note that even an exported-looking component can be guarded by a
      * permission, so the launch itself is still wrapped in a try/catch at the
      * call site: resolveActivity succeeding is necessary, not sufficient.
+     *
+     * IMPORTANT: every package named below must also appear in the <queries>
+     * element of AndroidManifest.xml. From Android 11 / targetSdk 30 onwards,
+     * resolveActivity against an undeclared package returns null whether or
+     * not the app is installed, so a candidate missing from <queries> is dead
+     * code that fails silently - and invisibly on an AOSP emulator, where
+     * null is the correct answer anyway.
      */
     @JvmStatic
     fun autoStartIntent(context: Context): Intent? {
