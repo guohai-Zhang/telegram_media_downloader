@@ -40,7 +40,9 @@
     <fieldset class="layui-elem-field">
       <legend>下载</legend>
       <div class="layui-field-box">
-        <div class="gui-row"><label>保存目录</label><input class="layui-input" name="save_path">
+        {# No folder picker and no free-text path on Android: the save
+           directory is chosen by the native layer (see platform_paths). #}
+        <div class="gui-row"><label>保存目录</label><input class="layui-input" name="save_path"{% if platform == "android" %} readonly title="由系统分配，不可修改"{% endif %}>
           <button type="button" class="layui-btn layui-btn-primary layui-btn-sm gui-pywebview-only" id="btn_choose_folder">选择…</button>
         </div>
         <div class="gui-row"><label>媒体类型</label>

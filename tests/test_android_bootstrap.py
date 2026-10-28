@@ -98,6 +98,22 @@ class AndroidBootstrapTestCase(unittest.TestCase):
         self.assertIsNotNone(notice)
         self.assertIn("holiday.mp4", notice)
 
+    def test_interrupted_notice_is_not_also_shown_in_the_page(self):
+        # the native layer already raises a dialog from interrupted_notice();
+        # repeating it as an in-page banner shows the same text twice
+        self._write_journal(
+            {
+                "state": "running",
+                "chat_id": 7,
+                "message_id": 9,
+                "file_name": "holiday.mp4",
+            }
+        )
+        _, controller = self._boot()
+        shown = [call.args[0] for call in controller.return_value.set_notice.mock_calls]
+        self.assertNotIn("holiday.mp4", "".join(shown))
+        self.assertIn("holiday.mp4", android_main.interrupted_notice())
+
     def test_no_notice_after_clean_journal(self):
         self._write_journal({"state": "clean"})
         self._boot()

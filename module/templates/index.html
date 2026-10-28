@@ -17,7 +17,7 @@
   </style>
 </head>
 
-<body data-native="{{ 1 if native_mode else 0 }}">
+<body data-native="{{ 1 if native_mode else 0 }}" data-platform="{{ platform|default('desktop') }}">
   {% if gui_mode %}
   <div class="gui-bar">
     <span id="gui_state">正在加载…</span>
@@ -78,9 +78,13 @@
       <div class="layui-col-md7">
         {% if gui_mode %}
         <div class="gui-url">
+          {# The token is deliberately absent from the page: the window can be
+             screenshot, recorded or read aloud, and on Android the system
+             snapshots it for the recents screen without the user doing
+             anything. The copy button puts the full link on the clipboard. #}
           <span class="gui-tip">浏览器访问：</span>
-          <input class="layui-input" id="gui_url" readonly>
-          <button type="button" class="layui-btn layui-btn-primary layui-btn-xs" id="btn_copy_url">复制</button>
+          <input class="layui-input" id="gui_url" readonly value="{{ browser_url }}">
+          <button type="button" class="layui-btn layui-btn-primary layui-btn-xs" id="btn_copy_url">复制带 token 的链接</button>
         </div>
         {% endif %}
       </div>

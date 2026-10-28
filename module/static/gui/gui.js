@@ -577,11 +577,38 @@ layui.use(['element', 'layer'], function () {
 
   // ---- browser address
 
-  $('#gui_url').val(window.location.origin + '/?token=' + encodeURIComponent(token));
+  // The field shows the address with the token elided (the server renders it
+  // that way). Never write the real token back into it: the window can be
+  // screenshot or recorded, and on Android the system snapshots it for the
+  // recents screen on its own. The full link exists only for the moment it
+  // takes to put it on the clipboard.
   $('#btn_copy_url').on('click', function () {
-    document.getElementById('gui_url').select();
-    document.execCommand('copy');
-    toast('已复制，可以粘贴到浏览器打开', true);
+    var link = window.location.origin + '/?token=' + encodeURIComponent(token);
+    var holder = document.createElement('textarea');
+    holder.value = link;
+    holder.setAttribute('readonly', 'readonly');
+    holder.style.position = 'fixed';
+    holder.style.opacity = '0';
+    document.body.appendChild(holder);
+    var copied = false;
+    try {
+      holder.select();
+      copied = document.execCommand('copy');
+    } catch (e) {
+      copied = false;
+    }
+    document.body.removeChild(holder);
+    if (copied) {
+      toast('已复制带 token 的链接，可以粘贴到浏览器打开', true);
+    } else if (navigator.clipboard) {
+      navigator.clipboard.writeText(link).then(function () {
+        toast('已复制带 token 的链接，可以粘贴到浏览器打开', true);
+      }, function () {
+        toast('复制失败，请重试', false);
+      });
+    } else {
+      toast('复制失败，请重试', false);
+    }
   });
 
   loadSettings();

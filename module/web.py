@@ -44,9 +44,17 @@ _gui: Dict[str, Any] = {
     "native": None,
     # See register_gui / _check_gui_token. False keeps the desktop behaviour.
     "require_token_everywhere": False,
+    # See register_gui. Caller-declared, never sniffed; reaches the shared
+    # template as the `platform` variable.
+    "platform": "desktop",
 }
 # the only Host names the GUI server answers to (it listens on 127.0.0.1)
 _GUI_HOSTS = ("127.0.0.1", "localhost")
+# What the footer shows where the token used to be. The real link is built in
+# the page script and only ever reaches the clipboard - never the DOM, because
+# the window is screenshot-able (and on Android the OS snapshots it by itself
+# for the recents screen) and the token is the whole access control.
+GUI_URL_TOKEN_PLACEHOLDER = "（已隐藏）"
 # Name of the cookie that carries the token for requests which cannot set a
 # header: page navigations and subresources (CSS, JS, fonts) the browser
 # issues on its own. Planted from the ?token= on the first navigation.
@@ -120,6 +128,7 @@ def register_gui(
     token: str,
     native: Any = None,
     require_token_everywhere: bool = False,
+    platform: str = "desktop",
 ) -> None:
     """Enable GUI mode: expose /api/* backed by `controller` and guarded by `token`.
 
@@ -143,11 +152,21 @@ def register_gui(
     127.0.0.1:<port> and the Host check does nothing against a local client
     that simply sends the right Host. Without this, `GET /get_download_list`
     alone hands out chat ids, message ids, file names and the full save path.
+
+    `platform` names the shell the UI is rendered into ("desktop" or
+    "android") and reaches the shared template as `platform`. Like
+    `require_token_everywhere` it is declared by the caller instead of
+    detected here: the server has no business probing what it runs on, and
+    the single set of templates stays single. It carries no authority - it
+    only decides what the page offers, e.g. whether the save directory is
+    editable (the Android build has no folder picker; the directory comes
+    down from the native layer).
     """
     _gui["controller"] = controller
     _gui["token"] = token
     _gui["native"] = native
     _gui["require_token_everywhere"] = require_token_everywhere
+    _gui["platform"] = platform
     _flask_app.config["LOGIN_DISABLED"] = True
 
 
@@ -231,10 +250,18 @@ def _plant_gui_cookie(response):
     never sets it. HttpOnly keeps it out of reach of page script (which uses
     the ?token= it was loaded with), and SameSite=Lax keeps a cross-site
     navigation from carrying it.
+
+    The Host condition is the same one _check_gui_token applies first, and it
+    is repeated on purpose: this hook runs on *every* response, including the
+    403 that the Host check just produced. Without it a request with a valid
+    ?token= but `Host: evil.example` would be refused and still be handed a
+    Set-Cookie. Do not drop it because "the token was valid anyway" - the two
+    hooks must share one precondition or they will drift apart.
     """
     if (
         _gui["controller"] is not None
         and _gui["require_token_everywhere"]
+        and request.host.rsplit(":", 1)[0].lower() in _GUI_HOSTS
         and _token_matches(request.args.get("token") or "")
         and request.cookies.get(GUI_COOKIE) != _gui["token"]
     ):
@@ -321,6 +348,10 @@ def index():
         ),
         gui_mode=_gui["controller"] is not None,
         native_mode=_gui.get("native") is not None,
+        platform=_gui.get("platform", "desktop"),
+        # the address without the token; the page script appends the real one
+        # only when the user asks for the link to be copied
+        browser_url=f"{request.host_url}?token={GUI_URL_TOKEN_PLACEHOLDER}",
     )
 
 

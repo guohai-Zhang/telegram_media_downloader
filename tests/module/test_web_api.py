@@ -1,6 +1,7 @@
 """test GUI web api"""
 
 import json
+import os
 import platform
 import socket
 import unittest
@@ -109,6 +110,7 @@ class WebApiTestCase(unittest.TestCase):
         web._gui["controller"] = None
         web._gui["token"] = ""
         web._gui["native"] = None
+        web._gui["platform"] = "desktop"
         web.get_flask_app().config["LOGIN_DISABLED"] = self.login_disabled
         download_stat.reset_download_stat()
 
@@ -313,6 +315,45 @@ class WebApiTestCase(unittest.TestCase):
         res = self.client.get("/")
         self.assertIn(b'data-native="1"', res.data)
 
+    def test_android_platform_renders_save_path_readonly(self):
+        # the Android build has no folder picker and no editable path: the
+        # save directory is handed down by the native layer.
+        web.register_gui(self.controller, TOKEN, platform="android")
+        res = self.client.get("/")
+        self.assertIn(b'data-platform="android"', res.data)
+        self.assertIn(b'name="save_path" readonly', res.data)
+
+    def test_desktop_platform_keeps_save_path_editable(self):
+        res = self.client.get("/")
+        self.assertIn(b'data-platform="desktop"', res.data)
+        self.assertIn(b'name="save_path"', res.data)
+        self.assertNotIn(b'name="save_path" readonly', res.data)
+
+    def test_footer_never_renders_the_full_token(self):
+        # The footer used to show the live token. On Android the OS snapshots
+        # the window for the recents screen with no user action at all, and
+        # there the token is the whole access control - so neither platform
+        # prints it any more.
+        for name in ("desktop", "android"):
+            web.register_gui(self.controller, TOKEN, platform=name)
+            res = self.client.get("/")
+            self.assertNotIn(TOKEN.encode(), res.data)
+            self.assertIn("?token=（已隐藏）".encode(), res.data)
+            self.assertIn("复制带 token 的链接".encode(), res.data)
+
+    def test_page_script_never_writes_the_token_into_the_field(self):
+        # The elision only holds if the client script does not put the token
+        # back into the visible #gui_url field after load.
+        root = os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
+        with open(
+            os.path.join(root, "module", "static", "gui", "gui.js"), encoding="utf-8"
+        ) as f:
+            source = f.read()
+        self.assertNotIn("#gui_url').val(", source)
+        self.assertNotIn('#gui_url").val(', source)
+
     def test_native_routes_404_without_native(self):
         for path in ("choose_folder", "open_log_folder"):
             res = self.client.post(f"/api/native/{path}", headers=self.headers)
@@ -361,6 +402,7 @@ class StrictTokenTestCase(unittest.TestCase):
         web._gui["controller"] = None
         web._gui["token"] = ""
         web._gui["native"] = None
+        web._gui["platform"] = "desktop"
         web._gui["require_token_everywhere"] = False
         web.get_flask_app().config["LOGIN_DISABLED"] = self.login_disabled
         download_stat.reset_download_stat()
@@ -411,6 +453,16 @@ class StrictTokenTestCase(unittest.TestCase):
         self.assertEqual(
             client.get("/api/status", headers={"X-Token": TOKEN}).status_code, 200
         )
+
+    def test_foreign_host_is_never_handed_a_cookie(self):
+        # the after_request hook must share the before_request precondition,
+        # or a 403'd foreign-Host request still walks away with a Set-Cookie
+        client = self._client(True)
+        res = client.get(
+            f"/get_download_list?token={TOKEN}", headers={"Host": "evil.example"}
+        )
+        self.assertEqual(res.status_code, 403)
+        self.assertNotIn(web.GUI_COOKIE, res.headers.get("Set-Cookie", ""))
 
     def test_strict_mode_still_checks_the_host(self):
         client = self._client(True)

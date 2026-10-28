@@ -190,10 +190,13 @@ def start(overrides: Optional[Dict[str, str]] = None) -> int:
     _interrupted_notice = _read_interrupted_notice(_journal)
 
     config_path = os.path.join(paths.data_dir, "config.yaml")
+    # The interrupted-run message is deliberately NOT in here: the native
+    # layer reads it from interrupted_notice() and raises a dialog, which is
+    # its owner. Adding it as an in-page banner too shows the same sentence
+    # twice on every interrupted start.
     notices = [
         ensure_config_file(config_path, paths.save_path),
         ensure_data_file(os.path.join(paths.data_dir, "data.yaml")),
-        _interrupted_notice,
     ]
     notice = "；".join(n for n in notices if n)
     fill_default_credentials(config_path)
@@ -250,7 +253,13 @@ def start(overrides: Optional[Dict[str, str]] = None) -> int:
     # desktop leaves open - /get_download_list above all - must be guarded
     # too. The WebView carries the token on its first navigation and then on
     # the cookie that navigation plants.
-    register_gui(controller, token(), native=None, require_token_everywhere=True)
+    register_gui(
+        controller,
+        token(),
+        native=None,
+        require_token_everywhere=True,
+        platform="android",
+    )
     _server, port = make_web_server("127.0.0.1", app.web_port)
     _start_thread(_server.serve_forever, "web")
     logger.info(f"Android web server listening on 127.0.0.1:{port}")
