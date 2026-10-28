@@ -14,6 +14,7 @@ from typing import IO, Any, Optional
 
 from loguru import logger
 
+from module import platform_paths
 from module.gui_config import (
     drop_global_max_file_size,
     ensure_config_file,
@@ -21,7 +22,6 @@ from module.gui_config import (
     fill_default_credentials,
 )
 
-APP_DIR_NAME = "TelegramMediaDownloader"
 WINDOW_TITLE = "Telegram 下载器"
 QUIT_CONFIRM_MESSAGE = "正在下载，退出后进度会保存，下次可以继续。确定退出吗？"
 LOG_ROTATION = "10 MB"
@@ -34,19 +34,14 @@ _ALERT_SCRIPT = (
 )
 
 
-def _home(home: Optional[str] = None) -> str:
-    """Home directory; TDL_GUI_HOME lets dev runs and smoke tests use a scratch dir."""
-    return home or os.environ.get("TDL_GUI_HOME") or os.path.expanduser("~")
-
-
 def data_dir(home: Optional[str] = None) -> str:
     """Where config, sessions, logs and temp files live."""
-    return os.path.join(_home(home), "Library", "Application Support", APP_DIR_NAME)
+    return platform_paths.resolve(home=home).data_dir
 
 
 def default_save_path(home: Optional[str] = None) -> str:
     """Default download folder for a fresh install."""
-    return os.path.join(_home(home), "Downloads", "Telegram")
+    return platform_paths.resolve(home=home).save_path
 
 
 def acquire_single_instance_lock(directory: str) -> Optional[IO[str]]:
