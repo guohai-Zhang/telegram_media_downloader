@@ -1,0 +1,7 @@
+plugins {
+    // These two versions were verified together on an arm64-v8a emulator.
+    // Chaquopy 15.0.1 is the release that supports AGP 8.6.x and Python 3.11,
+    // so neither version moves on its own.
+    id 'com.android.application' version '8.6.1' apply false
+    id 'com.chaquo.python' version '15.0.1' apply false
+}

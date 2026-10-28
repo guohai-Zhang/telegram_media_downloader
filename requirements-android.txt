@@ -11,8 +11,12 @@ https://github.com/tangyoha/pyrogram/archive/refs/heads/patch.zip
 # DEVIATION: requirements.txt pins PyYAML==5.3.1, which ships no wheel for
 # CPython 3.11; Chaquopy would have to build the sdist, and that build is
 # known to fail against modern Cython/setuptools. 6.0.1 is the oldest
-# release with a cp311 wheel. The API this app uses (safe_load/dump) is
-# unchanged between the two.
+# release with a cp311 wheel, and Chaquopy builds it (pure-Python, no
+# libyaml) without complaint - verified on an arm64-v8a emulator.
+# Note: no application module imports PyYAML - the app's YAML work goes
+# through ruamel.yaml (module/app.py, gui_config.py, bot.py) - and the
+# pyrogram fork does not need it either. It is kept only to stay aligned
+# with requirements.txt; the 5.3.1 -> 6.0.1 bump is therefore risk-free.
 PyYAML==6.0.1
 
 rich==12.5.1

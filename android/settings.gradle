@@ -1,0 +1,20 @@
+// Gradle 8.10.2 / AGP 8.6.1 / Chaquopy 15.0.1 toolchain.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+rootProject.name = "TelegramMediaDownloader"
+include ':app'

@@ -1,0 +1,89 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+android {
+    namespace 'com.tmd.android'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.tmd.android"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+
+        ndk {
+            // Chaquopy publishes prebuilt wheels (TgCrypto, pycryptodome) for
+            // this ABI only; shipping more ABIs would mean cross-compiling.
+            abiFilters "arm64-v8a"
+        }
+
+        python {
+            version "3.11"
+
+            pip {
+                // The patched pyrogram the whole app is written against.
+                // Pure Python, so Chaquopy builds it straight from the fork's
+                // GitHub archive - no vendoring needed.
+                install "https://github.com/tangyoha/pyrogram/archive/refs/heads/patch.zip"
+
+                // DEVIATION from requirements.txt: desktop uses the
+                // PyTgCrypto==1.2.6 source fork; TgCrypto==1.2.5 is the
+                // version Chaquopy ships a prebuilt arm64-v8a wheel for.
+                // Same module name, same API.
+                install "TgCrypto==1.2.5"
+
+                // DEVIATION: desktop pins pycryptodome==3.18.0, which has no
+                // Chaquopy wheel; 3.21.0 does.
+                install "pycryptodome==3.21.0"
+
+                // Werkzeug must stay pinned: 2.3+ dropped url_quote, which
+                // flask 2.2.2 imports at startup (ImportError at boot).
+                // It is listed before flask so the pin is unambiguous.
+                install "Werkzeug==2.2.2"
+                install "flask==2.2.2"
+                install "flask-login==0.6.2"
+
+                // DEVIATION: desktop pins PyYAML==5.3.1, which has no cp311
+                // wheel and whose sdist fails to build against modern
+                // Cython/setuptools. 6.0.1 is the oldest release with one.
+                install "PyYAML==6.0.1"
+
+                install "rich==12.5.1"
+                install "loguru==0.6.0"
+                install "ply==3.11"
+                install "ruamel.yaml==0.17.21"
+                install "requests==2.32.3"
+            }
+        }
+    }
+
+    sourceSets {
+        main {
+            // The Python application lives at the repository root, two levels
+            // up from this module directory. Only the application's own
+            // packages are picked up; the desktop-only entry points, tests and
+            // local runtime state at the root stay out of the APK.
+            python {
+                srcDir "../.."
+                // The filter applies to every srcDir, so the probe living in
+                // this module's own src/main/python has to be listed too.
+                include "probe_deps.py"
+                include "android_main.py"
+                include "media_downloader.py"
+                include "module/**"
+                include "utils/**"
+                exclude "**/__pycache__/**"
+                exclude "**/*.pyc"
+                exclude "**/parser.out"
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
