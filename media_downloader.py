@@ -17,6 +17,7 @@ from module.download_stat import reset_download_stat, update_download_status
 from module.get_chat_history_v2 import get_chat_history_v2
 from module.language import _t
 from module.media_index import MediaIndex, MediaInfo
+from module.resume import plan_resume
 from module.saved_backup import STATE_FILE_NAME as BACKUP_STATE_FILE_NAME
 from module.saved_backup import SavedBackup
 from module.pyrogram_extension import (
@@ -50,6 +51,8 @@ app = Application(CONFIG_NAME, DATA_FILE_NAME, APPLICATION_NAME)
 
 queue: asyncio.Queue = asyncio.Queue()
 RETRY_TIME_OUT = 3
+# size of the chunks pyrogram streams media in
+CHUNK_SIZE = 1024 * 1024
 # max messages Telegram returns from one get_messages call
 RETRY_FETCH_BATCH = 200
 _run_tasks: List[asyncio.Task] = []
@@ -66,6 +69,74 @@ logging.getLogger("pyrogram.session.session").addFilter(LogFilter())
 logging.getLogger("pyrogram.client").addFilter(LogFilter())
 
 logging.getLogger("pyrogram").setLevel(logging.WARNING)
+
+
+async def _stream_to_temp_file(
+    client: pyrogram.client.Client,
+    message: pyrogram.types.Message,
+    temp_file_name: str,
+    media_size: int,
+    progress_args: tuple,
+) -> str:
+    """Download a message's media into its temp file, resuming if possible.
+
+    The temp file survives an interrupted download: what it already holds
+    is kept and the stream restarts at the next whole chunk, so a process
+    killed mid-download continues instead of starting over.
+
+    Parameters
+    ----------
+    client: pyrogram.client.Client
+        Client to interact with Telegram APIs.
+    message: pyrogram.types.Message
+        Message holding the media to download.
+    temp_file_name: str
+        Temporary download path the chunks are written to.
+    media_size: int
+        Size the finished file must have, as reported by Telegram.
+    progress_args: tuple
+        Extra arguments passed to `update_download_status`.
+
+    Returns
+    -------
+    str
+        The temp file path holding the downloaded bytes.
+
+    """
+    plan = plan_resume(temp_file_name, media_size, CHUNK_SIZE)
+    if plan.discard_temp:
+        os.remove(temp_file_name)
+    elif plan.start_offset and os.path.getsize(temp_file_name) != plan.start_offset:
+        # drop the trailing chunk that cannot be proven complete
+        with open(temp_file_name, "r+b") as temp_file:
+            temp_file.truncate(plan.start_offset)
+
+    down_byte = plan.start_offset
+    temp_file = None
+    try:
+        # pyrogram counts stream_media's offset in chunks, not in bytes
+        async for chunk in client.stream_media(
+            message, offset=plan.start_offset // CHUNK_SIZE
+        ):
+            if temp_file is None:
+                directory, _ = os.path.split(temp_file_name)
+                if directory:
+                    os.makedirs(directory, exist_ok=True)
+                # pylint: disable = R1732
+                temp_file = open(temp_file_name, "ab")
+            temp_file.write(chunk)
+            temp_file.flush()
+            down_byte += len(chunk)
+            await update_download_status(
+                min(down_byte, media_size) if media_size else down_byte,
+                media_size,
+                *progress_args,
+            )
+    finally:
+        if temp_file is not None:
+            temp_file.close()
+
+    return temp_file_name
 
 
 def _check_download_finish(media_size: int, download_path: str, ui_file_name: str):
@@ -579,10 +650,11 @@ async def download_media(
     try:
         for retry in range(3):
             try:
-                temp_download_path = await client.download_media(
+                temp_download_path = await _stream_to_temp_file(
+                    client,
                     message,
-                    file_name=temp_file_name,
-                    progress=update_download_status,
+                    temp_file_name,
+                    media_size,
                     progress_args=(
                         message_id,
                         ui_file_name,

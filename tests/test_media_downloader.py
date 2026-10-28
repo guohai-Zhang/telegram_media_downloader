@@ -3,7 +3,9 @@ import asyncio
 import os
 import platform
 import queue
+import shutil
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from datetime import datetime
@@ -346,6 +348,22 @@ class MockClient:
         elif mock_message.id == 421:
             raise Exception
         return kwargs["file_name"]
+
+    async def stream_media(self, *args, **kwargs):
+        mock_message = args[0]
+        if mock_message.id in [7, 8]:
+            raise pyrogram.errors.exceptions.bad_request_400.BadRequest
+        elif mock_message.id == 9:
+            raise pyrogram.errors.exceptions.unauthorized_401.Unauthorized
+        elif mock_message.id == 11:
+            raise TypeError
+        elif mock_message.id == 420:
+            raise pyrogram.errors.exceptions.flood_420.FloodWait(value=420)
+        elif mock_message.id == 421:
+            raise Exception
+        # a mocked download yields no bytes, so no temp file is touched
+        for chunk in ():
+            yield chunk
 
     async def edit_message_text(self, *args, **kwargs):
         return True
@@ -1131,9 +1149,10 @@ class MediaDownloaderTestCase(unittest.TestCase):
         downloads = []
 
         class RecordingClient(MockClient):
-            async def download_media(self, *args, **kwargs):
-                downloads.append(kwargs.get("file_name"))
-                return kwargs.get("file_name")
+            async def stream_media(self, *args, **kwargs):
+                downloads.append(args[0].id)
+                for chunk in ():
+                    yield chunk
 
         res = self.loop.run_until_complete(
             async_download_media(
@@ -1171,9 +1190,10 @@ class MediaDownloaderTestCase(unittest.TestCase):
         downloads = []
 
         class CountingClient(MockClient):
-            async def download_media(self, *args, **kwargs):
+            async def stream_media(self, *args, **kwargs):
                 downloads.append(1)
-                return None
+                for chunk in ():
+                    yield chunk
 
         limited = self.loop.run_until_complete(
             async_download_media(
@@ -1216,10 +1236,11 @@ class DuplicateMediaTestCase(unittest.TestCase):
         downloads = self.downloads
 
         class RecordingClient(MockClient):
-            async def download_media(self, *args, **kwargs):
+            async def stream_media(self, *args, **kwargs):
                 await asyncio.sleep(0)
-                downloads.append(kwargs.get("file_name"))
-                return kwargs.get("file_name")
+                downloads.append(args[0].id)
+                for chunk in ():
+                    yield chunk
 
         self.client = RecordingClient()
 
@@ -1269,7 +1290,7 @@ class DuplicateMediaTestCase(unittest.TestCase):
 
     def test_failed_download_is_not_a_duplicate_source(self):
         class FailingClient(MockClient):
-            async def download_media(self, *args, **kwargs):
+            def stream_media(self, *args, **kwargs):
                 raise ValueError("boom")
 
         failed = self.loop.run_until_complete(
@@ -1502,3 +1523,125 @@ class RetryBatchTestCase(unittest.TestCase):
             )
         self.assertEqual(node.total_task, 1)
         self.assertIs(node.download_status[1], DownloadStatus.SkipDownload)
+
+
+@mock.patch("media_downloader.get_extension", new=get_extension)
+@mock.patch("module.pyrogram_extension.get_extension", new=get_extension)
+@mock.patch("media_downloader.fetch_message", new=new_fetch_message)
+@mock.patch("media_downloader.RETRY_TIME_OUT", new=0)
+class ResumeDownloadTestCase(unittest.TestCase):
+    """A download continues from what the temp file already holds."""
+
+    CHUNK = 1024 * 1024
+
+    def setUp(self):
+        reset_download_cache()
+        rest_app(MOCK_CONF)
+        self.loop = app.loop
+        self.tmp = tempfile.mkdtemp()
+        app.save_path = os.path.join(self.tmp, "save")
+        app.temp_save_path = os.path.join(self.tmp, "temp")
+        app.hide_file_name = False
+        app.skip_duplicate_media = False
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        rest_app(MOCK_CONF)
+
+    def _message(self, msg_id: int, media_size: int):
+        return MockMessage(
+            id=msg_id,
+            media=True,
+            chat_title="resume_test",
+            date=datetime(2024, 3, 1),
+            video=MockVideo(
+                file_name=f"clip{msg_id}.mp4",
+                mime_type="video/mp4",
+                file_size=media_size,
+            ),
+        )
+
+    def _temp_path(self, message) -> str:
+        _, temp_file_name, _ = self.loop.run_until_complete(
+            async_get_media_meta(-123, message, message.video, "video")
+        )
+        return temp_file_name
+
+    def _download(self, client, message):
+        return self.loop.run_until_complete(
+            async_download_media(client, message, ["video"], {"video": ["all"]}, -123)
+        )
+
+    @staticmethod
+    def _streaming_client(*scripts):
+        """A client whose stream_media replays one script per call.
+
+        Each script is a list of byte chunks; an exception inside the list
+        is raised after the chunks before it have been yielded.
+        """
+        client = MockClient()
+        remaining = list(scripts)
+
+        def stream_media(*args, **kwargs):
+            script = remaining.pop(0)
+
+            async def generator():
+                for item in script:
+                    if isinstance(item, BaseException):
+                        raise item
+                    yield item
+
+            return generator()
+
+        client.stream_media = mock.MagicMock(side_effect=stream_media)
+        return client
+
+    def test_resumes_from_existing_temp_offset(self):
+        chunk = self.CHUNK
+        media_size = 5 * chunk
+        message = self._message(5001, media_size)
+        temp_path = self._temp_path(message)
+        os.makedirs(os.path.dirname(temp_path), exist_ok=True)
+        with open(temp_path, "wb") as handle:
+            handle.write(b"x" * (3 * chunk + 17))
+
+        client = self._streaming_client([b"y" * chunk, b"y" * chunk])
+        status, file_name = self._download(client, message)
+
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
+        # pyrogram counts stream_media's offset in 1 MiB chunks, not bytes
+        self.assertEqual(client.stream_media.call_args.kwargs["offset"], 3)
+        self.assertEqual(os.path.getsize(file_name), media_size)
+        self.assertFalse(os.path.exists(temp_path))
+
+    def test_file_reference_expired_keeps_partial_and_resumes(self):
+        chunk = self.CHUNK
+        media_size = 4 * chunk
+        message = self._message(5002, media_size)
+        temp_path = self._temp_path(message)
+
+        expired = pyrogram.errors.exceptions.bad_request_400.BadRequest()
+        client = self._streaming_client(
+            [b"y" * chunk, b"y" * chunk, expired],
+            [b"y" * chunk, b"y" * chunk],
+        )
+
+        fetches = []
+
+        def assert_partial_kept(*args, **kwargs):
+            fetches.append(1)
+            if len(fetches) > 1:
+                # the refetch after the expired reference must not have
+                # thrown away what the first stream already wrote
+                self.assertTrue(os.path.exists(temp_path))
+                self.assertEqual(os.path.getsize(temp_path), 2 * chunk)
+            return message
+
+        with mock.patch(
+            "media_downloader.fetch_message", side_effect=assert_partial_kept
+        ):
+            status, file_name = self._download(client, message)
+
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
+        self.assertEqual(client.stream_media.call_args.kwargs["offset"], 2)
+        self.assertEqual(os.path.getsize(file_name), media_size)
