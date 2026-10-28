@@ -388,7 +388,7 @@ Expected: FAIL
 
 - [ ] **Step 3: 实现**
 
-在下载循环内取得 journal 并 `mark_running(chat_id, message_id, file_name)`。**桌面版不得受影响**：桌面没有 Android 入口，取不到 journal 时必须是无操作，且不得在业务代码中出现 `if android` 分支（用「取不到就是空实现」的形态，而非平台判断）。
+**形态由控制器裁定：hook 注入，不得在下载循环里 `import android_main`。** 后者会把依赖方向倒置（业务代码依赖入口模块）并构成循环导入。做法：`android_main.start()` 向下注入一个回调（形如 `app.on_download_start = journal.mark_running`），下载循环只调用这个可能为 `None` 的钩子。桌面版没有入口注入，钩子为空即无操作——因此业务代码中不会出现任何平台判断。
 
 - [ ] **Step 4: 跑全套确认无回归**
 
@@ -501,7 +501,17 @@ git add android/ && git commit -m "feat: 前台服务托管下载，切后台继
 
 - [ ] **Step 0: 收紧本地服务鉴权（控制器裁定新增）**
 
-设计文档 §7 原裁定「沿用现有 loopback + X-Token」，其前提是 token 守住了所有路由。核对 `module/web.py:152` 实为 `if is_api or request.method == "POST"`——**非 API 的 GET 页面不校验 token**，只校验 Host；而 `register_gui` 同时设了 `LOGIN_DISABLED=True`（`web.py:119`），flask-login 也不再兜底。桌面上无妨（本机其他进程都是用户自己的），Android 上则意味着任何已安装的 app 都能 GET 读到聊天名与文件名。
+设计文档 §7 原裁定「沿用现有 loopback + X-Token」，其前提是 token 守住了所有路由。核对 `module/web.py:152` 实为 `if is_api or request.method == "POST"`——**非 API 的 GET 页面不校验 token**，只校验 Host；而 `register_gui` 同时设了 `LOGIN_DISABLED=True`（`web.py:119`），flask-login 也不再兜底。桌面上无妨（本机其他进程都是用户自己的），Android 上则意味着任何已安装的 app 都能读到这些。复审实测的无 token 可达清单：
+
+| 路由 | 暴露什么 |
+|---|---|
+| `GET /get_download_list` | **最敏感**：逐文件返回 chat id、message id、文件名、大小、进度，以及完整本地 `save_path` |
+| `GET /` | index 页面 |
+| `GET /get_download_status` | 聚合下载速度 |
+| `GET /get_app_version` | 版本号（连 `@login_required` 都没有） |
+| `GET /login`、`/static/*` | 登录页与静态资源 |
+
+Host 检查只挡浏览器的 DNS rebinding，挡不住同机 app 直连 `127.0.0.1:<port>` 并附上正确 Host 头。因此本步是必须项，不是可选加固。
 
 先写失败测试，断言 Android 模式下无 token 的 GET 请求被拒；再实现。守卫的收紧必须由注入的开关控制而非平台判断，桌面行为不得改变（桌面版 GET 页面仍免 token，否则 pywebview 首屏会被自己挡住）。
 
