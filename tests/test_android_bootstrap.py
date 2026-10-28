@@ -120,6 +120,20 @@ class AndroidBootstrapTestCase(unittest.TestCase):
         self.assertGreater(port, 0)
         self.assertIn("holiday.mp4", android_main.interrupted_notice())
 
+    def test_start_injects_journal_as_download_hook(self):
+        import media_downloader  # pylint: disable = import-outside-toplevel
+
+        self._boot()
+        hook = media_downloader.app.on_download_start
+        self.addCleanup(setattr, media_downloader.app, "on_download_start", None)
+        self.assertIsNotNone(hook)
+        hook(5, 6, "trip.mp4")
+        interrupted = android_main.journal().last_interrupted()
+        self.assertEqual(
+            (interrupted.chat_id, interrupted.message_id, interrupted.file_name),
+            (5, 6, "trip.mp4"),
+        )
+
     def test_journal_marks_are_contained(self):
         self._boot()
         journal = android_main.journal()

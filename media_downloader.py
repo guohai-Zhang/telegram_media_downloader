@@ -533,6 +533,20 @@ def _find_duplicate(
     return duplicate
 
 
+def _notify_download_start(chat_id: int, message_id: int, ui_file_name: str):
+    """Tell the injected `app.on_download_start` hook a file is starting.
+
+    A hook failure is logged and dropped: it must never abort a download.
+    """
+    hook = app.on_download_start
+    if hook is None:
+        return
+    try:
+        hook(chat_id, message_id, os.path.basename(ui_file_name))
+    except Exception as e:  # pylint: disable = W0703
+        logger.warning(f"on_download_start hook failed: {e}")
+
+
 # pylint: disable = R0911,R1702
 @record_download_status
 async def download_media(
@@ -654,6 +668,8 @@ async def download_media(
             )
             return DownloadStatus.SkipDownload, None
         reserved = True
+
+    _notify_download_start(node.chat_id, message_id, ui_file_name)
 
     downloaded = False
     try:

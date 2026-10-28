@@ -178,6 +178,7 @@ def start(overrides: Optional[Dict[str, str]] = None) -> int:
     app = media_downloader.app
     app.load_config()
     app.pre_run()
+    app.on_download_start = _journal.mark_running
     # the native layer may put temp files outside the data directory, which
     # is the only place Application() can resolve them from on its own
     app.temp_save_path = paths.temp_dir

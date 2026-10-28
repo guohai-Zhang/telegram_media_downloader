@@ -414,6 +414,9 @@ class Application:
         self.application_name: str = application_name
         self.download_filter = Filter()
         self.is_running = True
+        # Called as (chat_id, message_id, file_name) when a file starts
+        # downloading. The entry point may inject one; None means no-op.
+        self.on_download_start: Optional[Callable[[int, int, str], None]] = None
 
         self.total_download_task = 0
 

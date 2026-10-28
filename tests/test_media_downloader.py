@@ -1694,3 +1694,45 @@ class ResumeDownloadTestCase(unittest.TestCase):
         self.assertEqual(status, DownloadStatus.SuccessDownload)
         self.assertEqual(client.stream_media.call_args.kwargs["offset"], 2)
         self.assertEqual(os.path.getsize(file_name), media_size)
+
+
+@mock.patch("media_downloader.fetch_message", new=new_fetch_message)
+class DownloadJournalHookTestCase(ResumeDownloadTestCase):
+    """The loop reports each download to `app.on_download_start`, if set."""
+
+    def setUp(self):
+        super().setUp()
+        app.on_download_start = None
+
+    def tearDown(self):
+        app.on_download_start = None
+        super().tearDown()
+
+    def test_download_marks_running_in_journal(self):
+        message = self._message(6001, 2 * self.CHUNK)
+        calls = []
+        app.on_download_start = lambda *args: calls.append(args)
+
+        client = self._streaming_client([b"y" * self.CHUNK, b"y" * self.CHUNK])
+        status, _ = self._download(client, message)
+
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
+        self.assertEqual(calls, [(-123, 6001, "6001 - clip6001.mp4")])
+
+    def test_journal_write_failure_does_not_abort_download(self):
+        message = self._message(6002, 2 * self.CHUNK)
+        hook = mock.MagicMock(side_effect=OSError("disk full"))
+        app.on_download_start = hook
+
+        client = self._streaming_client([b"y" * self.CHUNK, b"y" * self.CHUNK])
+        status, file_name = self._download(client, message)
+
+        hook.assert_called_once()
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
+        self.assertEqual(os.path.getsize(file_name), 2 * self.CHUNK)
+
+    def test_no_hook_is_a_no_op(self):
+        message = self._message(6003, self.CHUNK)
+        client = self._streaming_client([b"y" * self.CHUNK])
+        status, _ = self._download(client, message)
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
