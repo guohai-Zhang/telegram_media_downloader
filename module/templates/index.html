@@ -76,12 +76,19 @@
         <p>Telegram Media Downloader V <b id="app_version" style="color: #009688;">undefined</b>
       </div>
       <div class="layui-col-md7">
-        {% if gui_mode %}
+        {% if gui_mode and platform != "android" %}
         <div class="gui-url">
           {# The token is deliberately absent from the page: the window can be
              screenshot, recorded or read aloud, and on Android the system
              snapshots it for the recents screen without the user doing
-             anything. The copy button puts the full link on the clipboard. #}
+             anything. The copy button puts the full link on the clipboard.
+
+             Hidden entirely on Android, which is why the platform test is
+             here: the clipboard is readable by any foreground app on
+             Android 12 and below and is mirrored by clipboard managers with
+             no expiry, so the button would hand out the whole of the access
+             control - the same leak the in-page token was removed for. It is
+             also useless there: there is no second browser to paste into. #}
           <span class="gui-tip">浏览器访问：</span>
           <input class="layui-input" id="gui_url" readonly value="{{ browser_url }}">
           <button type="button" class="layui-btn layui-btn-primary layui-btn-xs" id="btn_copy_url">复制带 token 的链接</button>

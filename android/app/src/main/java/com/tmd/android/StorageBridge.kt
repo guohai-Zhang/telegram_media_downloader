@@ -196,9 +196,16 @@ object StorageBridge {
      *  - `save_path`  shared storage, `/sdcard/TelegramMediaDownloader`. An
      *    ordinary directory the user can reach from any file manager, and the
      *    only one of the four outside app-private storage.
-     *  - `temp_dir`   app-private cache. Half-written downloads must never be
-     *    visible to the media scanner, or the gallery fills with truncated
-     *    video; keeping them off shared storage is what guarantees that.
+     *  - `temp_dir`   app-private, under data_dir. Half-written downloads must
+     *    never be visible to the media scanner, or the gallery fills with
+     *    truncated video; keeping them off shared storage is what guarantees
+     *    that, and filesDir does it exactly as well as cacheDir did.
+     *    NOT getCacheDir(): resume depends on partial files and their
+     *    `.part.json` markers surviving between process deaths, and the cache
+     *    directory is the one app-private directory the system is licensed to
+     *    purge under storage pressure - and the one that Settings -> Storage
+     *    -> Clear Cache and every OEM 「清理加速」 button wipes. Under
+     *    data_dir it also keeps the layout to three roots instead of four.
      *  - `data_dir`   app-private. Holds the session file and the database -
      *    a Telegram session is a credential and does not belong on a volume
      *    every app with this same permission can read.
@@ -225,7 +232,7 @@ object StorageBridge {
         return hashMapOf(
             "data_dir" to dataDir.absolutePath,
             "save_path" to saveRoot().absolutePath,
-            "temp_dir" to File(context.cacheDir, "temp").absolutePath,
+            "temp_dir" to File(dataDir, "temp").absolutePath,
             "log_dir" to File(dataDir, "log").absolutePath,
         )
     }

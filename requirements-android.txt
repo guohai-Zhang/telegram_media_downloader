@@ -5,8 +5,16 @@
 # own pins. pywebview and pyinstaller are deliberately absent: there is no
 # desktop window and no desktop packaging step on Android.
 
-# unchanged: the patched pyrogram the whole app is written against
-https://github.com/tangyoha/pyrogram/archive/refs/heads/patch.zip
+# unchanged: the patched pyrogram the whole app is written against, but
+# PINNED TO A COMMIT instead of refs/heads/patch. The branch moves (it already
+# went 2.0.x -> 2.1.22 during this project), and media_downloader.py:120 passes
+# a *chunk* index to stream_media, which is only correct for this fork's
+# pyrogram 2.1.22 (client.py:947: `offset_bytes = abs(offset) * chunk_size`).
+# A branch move to byte semantics would corrupt resume with no build change and
+# no test failure. 51a100c5 is the head this project was developed and verified
+# against; its tree is byte-identical to the installed 2.1.22 (bar the
+# build-time generated raw/ and errors/exceptions/ trees).
+https://github.com/tangyoha/pyrogram/archive/51a100c5e2745471ee89c1dd96dd69962973108b.zip
 
 # DEVIATION: requirements.txt pins PyYAML==5.3.1, which ships no wheel for
 # CPython 3.11; Chaquopy would have to build the sdist, and that build is

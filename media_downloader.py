@@ -123,7 +123,13 @@ async def _stream_to_temp_file(
     down_byte = plan.start_offset
     temp_file = None
     try:
-        # pyrogram counts stream_media's offset in chunks, not in bytes
+        # pyrogram counts stream_media's offset in chunks, not in bytes.
+        # Valid for the tangyoha/pyrogram fork at 2.1.22 (client.py:947:
+        # `offset_bytes = abs(offset) * chunk_size`). The Android build pins
+        # that exact commit (requirements-android.txt, android/app/build.gradle
+        # -> 51a100c5); requirements.txt still tracks the moving `patch`
+        # branch, so on desktop re-check this conversion whenever the branch
+        # moves and the installed pyrogram version changes.
         async for chunk in client.stream_media(
             message, offset=plan.start_offset // CHUNK_SIZE
         ):

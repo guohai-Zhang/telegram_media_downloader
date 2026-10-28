@@ -29,7 +29,17 @@ android {
                 // The patched pyrogram the whole app is written against.
                 // Pure Python, so Chaquopy builds it straight from the fork's
                 // GitHub archive - no vendoring needed.
-                install "https://github.com/tangyoha/pyrogram/archive/refs/heads/patch.zip"
+                //
+                // PINNED TO A COMMIT, not to refs/heads/patch: the branch is a
+                // moving target, and media_downloader.py:120 converts a byte
+                // offset into a *chunk* index, which is only correct against
+                // this fork's pyrogram 2.1.22 (client.py:947,
+                // `offset_bytes = abs(offset) * chunk_size`). A branch move to
+                // byte semantics would silently resume from the wrong offset -
+                // no build change, and the pytest suite mocks stream_media so
+                // it cannot catch it. Bumping this SHA requires re-checking
+                // that conversion.
+                install "https://github.com/tangyoha/pyrogram/archive/51a100c5e2745471ee89c1dd96dd69962973108b.zip"
 
                 // DEVIATION from requirements.txt: desktop uses the
                 // PyTgCrypto==1.2.6 source fork; TgCrypto==1.2.5 is the

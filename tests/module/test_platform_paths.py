@@ -46,6 +46,14 @@ class PlatformPathsTestCase(unittest.TestCase):
         with self.assertRaises(KeyError):
             platform_paths.resolve(home=self.tmp, overrides={"nope": "/x"})
 
+    def test_empty_override_raises_instead_of_falling_back(self):
+        # a silent fallback to the macOS default would mean, on Android,
+        # "下载到了但手机上找不到" with nothing in the log
+        for key in ("data_dir", "save_path", "temp_dir", "log_dir"):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    platform_paths.resolve(home=self.tmp, overrides={key: ""})
+
     def test_home_from_environment(self):
         with mock.patch.dict(os.environ, {"TDL_GUI_HOME": self.tmp}):
             self.assertEqual(platform_paths.resolve().data_dir, self.default_data)

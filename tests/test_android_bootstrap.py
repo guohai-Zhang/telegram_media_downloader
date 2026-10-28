@@ -80,7 +80,7 @@ class AndroidBootstrapTestCase(unittest.TestCase):
         self.assertEqual(args[1], android_main.token())
         self.assertIsNone(kwargs["native"])
 
-    def test_token_is_random_per_process(self):
+    def test_token_is_stable_within_process(self):
         self.assertNotEqual(android_main.token(), "")
         self.assertEqual(len(set([android_main.token(), android_main.token()])), 1)
 
@@ -97,6 +97,23 @@ class AndroidBootstrapTestCase(unittest.TestCase):
         notice = android_main.interrupted_notice()
         self.assertIsNotNone(notice)
         self.assertIn("holiday.mp4", notice)
+
+    def test_interrupted_notice_does_not_promise_an_automatic_resume(self):
+        # start() only connects; downloading needs the user to press
+        # the start button. The dialog must not claim otherwise.
+        self._write_journal(
+            {
+                "state": "running",
+                "chat_id": 7,
+                "message_id": 9,
+                "file_name": "holiday.mp4",
+            }
+        )
+        self._boot()
+        notice = android_main.interrupted_notice()
+        self.assertNotIn("将继续", notice)
+        self.assertIn("已保留", notice)
+        self.assertIn("重新开始下载", notice)
 
     def test_interrupted_notice_is_not_also_shown_in_the_page(self):
         # the native layer already raises a dialog from interrupted_notice();

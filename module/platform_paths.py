@@ -37,13 +37,19 @@ def resolve(
     Desktop defaults apply unless `overrides` supplies a field. temp_dir and
     log_dir default to subfolders of the (possibly overridden) data_dir.
     Unknown override keys raise KeyError so a typo in the native layer fails
-    loudly instead of being silently ignored.
+    loudly instead of being silently ignored. An empty override value is
+    rejected the same way, and for the same reason: falling back to the macOS
+    default on Android would put the downloads somewhere no file manager on
+    the phone looks - "下载到了但手机上找不到", with nothing in the log.
     """
     overrides = dict(overrides or {})
     known = {field.name for field in fields(Paths)}
     unknown = set(overrides) - known
     if unknown:
         raise KeyError(f"unknown path override(s): {sorted(unknown)}")
+    empty = sorted(key for key, value in overrides.items() if not value)
+    if empty:
+        raise ValueError(f"empty path override(s): {empty}")
 
     base = _home(home)
     data_dir = overrides.get("data_dir") or os.path.join(

@@ -51,6 +51,12 @@ class MainActivity : Activity() {
             val error = intent.getStringExtra(DownloadService.EXTRA_ERROR)
             if (error != null) {
                 Log.e(TAG, "service failed to boot: $error")
+                // Reset the guard: a failed boot is retried on the next
+                // launch (DownloadService clears its own `booting` flag in
+                // the same failure path), and without this the Activity would
+                // ignore the endpoint that retry eventually broadcasts and
+                // keep showing a blank WebView for the life of the install.
+                loaded = false
                 showMessage("下载服务启动失败", error)
                 return
             }

@@ -338,8 +338,24 @@ class WebApiTestCase(unittest.TestCase):
             web.register_gui(self.controller, TOKEN, platform=name)
             res = self.client.get("/")
             self.assertNotIn(TOKEN.encode(), res.data)
-            self.assertIn("?token=（已隐藏）".encode(), res.data)
-            self.assertIn("复制带 token 的链接".encode(), res.data)
+
+    def test_desktop_keeps_the_copy_link_affordance(self):
+        res = self.client.get("/")
+        self.assertIn("?token=（已隐藏）".encode(), res.data)
+        self.assertIn("复制带 token 的链接".encode(), res.data)
+        self.assertIn(b'id="btn_copy_url"', res.data)
+
+    def test_android_has_no_copy_link_button(self):
+        # The copy button puts the full token link on the system clipboard,
+        # which on Android 12 and below any foreground app can read and
+        # clipboard managers mirror with no expiry - the same leak the
+        # in-page token was removed for. There is also no second browser on
+        # the phone to paste it into.
+        web.register_gui(self.controller, TOKEN, platform="android")
+        res = self.client.get("/")
+        self.assertNotIn("复制带 token 的链接".encode(), res.data)
+        self.assertNotIn(b'id="btn_copy_url"', res.data)
+        self.assertNotIn(b'id="gui_url"', res.data)
 
     def test_page_script_never_writes_the_token_into_the_field(self):
         # The elision only holds if the client script does not put the token

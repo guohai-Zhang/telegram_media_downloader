@@ -158,7 +158,10 @@ def _read_interrupted_notice(safe_journal: SafeJournal) -> Optional[str]:
     safe_journal.mark_clean_exit()
     if interrupted is None:
         return None
-    return f"上次下载被中断：{interrupted.file_name}，将继续未完成的下载"
+    return (
+        f"上次下载被中断：{interrupted.file_name}。"
+        "未下完的部分已保留，重新开始下载会从断点继续。"
+    )
 
 
 # pylint: disable = R0914
