@@ -136,6 +136,11 @@ class DownloadService : Service() {
             // A null intent means the system restarted us after killing the
             // process (START_STICKY); there is no extras bundle then, so the
             // defaults are recomputed.
+            //
+            // TASK 8 HAZARD: once the save path becomes a user choice rather
+            // than a constant, recomputing defaults here would silently
+            // restart downloads into the default directory. The chosen path
+            // must be persisted and re-read at this point instead.
             val overrides = (intent?.getSerializableExtra(EXTRA_OVERRIDES)
                 as? HashMap<String, String>) ?: defaultOverrides(this)
             worker.post { boot(overrides) }
@@ -219,8 +224,11 @@ class DownloadService : Service() {
         val channel = NotificationChannel(
             CHANNEL_ID, "下载", NotificationManager.IMPORTANCE_LOW
         ).apply { description = "下载进行中的常驻通知" }
+        // Null-safe on purpose: createChannel runs before startForeground, so
+        // a throw here would kill the service before it ever reaches the
+        // foreground deadline. Losing the channel only costs the notification.
         getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(channel)
+            ?.createNotificationChannel(channel)
     }
 
     private fun buildNotification(): Notification {
@@ -260,8 +268,11 @@ class DownloadService : Service() {
     }
 
     private fun updateNotification() {
+        // Same reasoning as createChannel: this runs from the poll loop,
+        // outside any try, and a missed notification update must never take
+        // the service down with it.
         getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, buildNotification())
+            ?.notify(NOTIFICATION_ID, buildNotification())
     }
 
     // ------------------------------------------------------------ progress

@@ -36,8 +36,13 @@ public class MainActivity extends Activity {
                 Log.e(TAG, "service failed to boot: " + error);
                 return;
             }
+            // The token is deliberately NOT logged. Until Task 7 tightens the
+            // request guard, it is the only thing protecting the server, and
+            // logcat is captured verbatim by bug reports and readable over adb
+            // on a debuggable build. The port alone proves the hand-off worked.
             Log.i(TAG, "endpoint port=" + intent.getIntExtra(DownloadService.EXTRA_PORT, -1)
-                    + " token=" + intent.getStringExtra(DownloadService.EXTRA_TOKEN));
+                    + " token=" + (intent.getStringExtra(DownloadService.EXTRA_TOKEN) == null
+                            ? "missing" : "received"));
         }
     };
 

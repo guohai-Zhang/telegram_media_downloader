@@ -77,3 +77,6 @@ saved_backup.json
 # Claude Code worktrees and SDD scratch
 .claude/worktrees/
 .superpowers/
+
+# Kotlin Gradle plugin project-level scratch dir (sessions, error logs)
+android/.kotlin/

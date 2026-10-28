@@ -88,7 +88,6 @@ android {
                 // otherwise freeze a stale parse table into a read-only
                 // source directory.
                 exclude "**/*.session*"
-                exclude "**/*.session-journal"
                 exclude "**/config.yaml"
                 exclude "**/data.yaml"
                 exclude "**/parsetab.py"
