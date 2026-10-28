@@ -355,6 +355,55 @@ git commit -m "feat: 新增 Android 入口与依赖清单"
 
 ---
 
+## Task 4b: 把 mark_running 接进下载循环
+
+控制器裁定新增。Task 3 造了日志，Task 4 造了读取端，但计划里没有任何任务负责**写入端**——结果 `interrupted_notice()` 在生产中恒为 `None`，「被杀后提示中断」整条链是死的。
+
+**Files:**
+- Modify: `media_downloader.py`（下载循环内）
+- Test: `tests/test_media_downloader.py`（追加）
+
+**Interfaces:**
+- Consumes: `android_main.journal()` → `SafeJournal`（Task 4；写失败只记 WARNING，不抛）
+- Produces: 无
+
+- [ ] **Step 1: 写失败测试**
+
+```python
+def test_download_marks_running_in_journal(self):
+    # 断言下载开始时 journal 记录了 chat_id / message_id / file_name
+    ...
+
+def test_journal_write_failure_does_not_abort_download(self):
+    # journal 写入抛异常时，下载仍正常完成
+    ...
+```
+
+第二条是硬要求：日志是辅助功能，磁盘满不能把一次正常下载打断。
+
+- [ ] **Step 2: 跑测试确认失败**
+
+Run: `.venv/bin/python -m pytest tests/test_media_downloader.py -k journal -v`
+Expected: FAIL
+
+- [ ] **Step 3: 实现**
+
+在下载循环内取得 journal 并 `mark_running(chat_id, message_id, file_name)`。**桌面版不得受影响**：桌面没有 Android 入口，取不到 journal 时必须是无操作，且不得在业务代码中出现 `if android` 分支（用「取不到就是空实现」的形态，而非平台判断）。
+
+- [ ] **Step 4: 跑全套确认无回归**
+
+Run: `.venv/bin/python -m pytest tests/ -q`
+Expected: PASS
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add media_downloader.py tests/test_media_downloader.py
+git commit -m "feat: 下载循环写入运行日志，支撑被杀后的中断提示"
+```
+
+---
+
 ## Task 5: Gradle 工程与依赖验证
 
 把探路工程的已验证配置固化成正式工程，并把 `requirements-android.txt` 的全部依赖在模拟器上验证一遍。
@@ -443,10 +492,20 @@ git add android/ && git commit -m "feat: 前台服务托管下载，切后台继
 
 **Files:**
 - Create: `android/app/src/main/java/.../MainActivity.kt`
+- Modify: `module/web.py:135-157`（`_check_gui_token` 守卫收紧）
+- Test: `tests/module/test_web_api.py`（追加）
 
 **Interfaces:**
 - Consumes: Task 6 广播的端口与 token
 - Produces: 无（终端界面）
+
+- [ ] **Step 0: 收紧本地服务鉴权（控制器裁定新增）**
+
+设计文档 §7 原裁定「沿用现有 loopback + X-Token」，其前提是 token 守住了所有路由。核对 `module/web.py:152` 实为 `if is_api or request.method == "POST"`——**非 API 的 GET 页面不校验 token**，只校验 Host；而 `register_gui` 同时设了 `LOGIN_DISABLED=True`（`web.py:119`），flask-login 也不再兜底。桌面上无妨（本机其他进程都是用户自己的），Android 上则意味着任何已安装的 app 都能 GET 读到聊天名与文件名。
+
+先写失败测试，断言 Android 模式下无 token 的 GET 请求被拒；再实现。守卫的收紧必须由注入的开关控制而非平台判断，桌面行为不得改变（桌面版 GET 页面仍免 token，否则 pywebview 首屏会被自己挡住）。
+
+WebView 侧随之要让后续的页面导航与资源请求都带上 token——用首屏 `?token=` 落 cookie，或由原生层在 `shouldInterceptRequest` 注入请求头，二选一由实现者定。
 
 - [ ] **Step 1: 实现 Activity**
 
