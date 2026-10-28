@@ -40,6 +40,12 @@ class MainActivity : Activity() {
     /** Guards against loading twice when the broadcast races the static endpoint. */
     private var loaded = false
 
+    /**
+     * onCreate can bail out before registering (revoked permission), and
+     * unregistering a receiver that was never registered throws.
+     */
+    private var registered = false
+
     private val endpointReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val error = intent.getStringExtra(DownloadService.EXTRA_ERROR)
@@ -64,6 +70,16 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // All-files access can be revoked from Settings at any time, including
+        // while this Activity sits in the recents stack. Without it the
+        // download loop cannot write its save tree, so bounce back to
+        // onboarding rather than show a UI whose every action would fail.
+        if (!StorageBridge.hasAllFilesAccess(this)) {
+            startActivity(Intent(this, OnboardingActivity::class.java))
+            finish()
+            return
+        }
+
         webView = WebView(this).also {
             setContentView(it)
             configure(it)
@@ -75,6 +91,7 @@ class MainActivity : Activity() {
         LocalBroadcastManager.getInstance(this).registerReceiver(
             endpointReceiver, IntentFilter(DownloadService.ACTION_ENDPOINT)
         )
+        registered = true
 
         // API 33+ keeps the ongoing notification hidden without this. The
         // service runs either way; only its notification would be invisible.
@@ -85,7 +102,7 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
 
-        DownloadService.start(this, DownloadService.defaultOverrides(this))
+        DownloadService.start(this)
 
         // The service may already have booted during an earlier Activity
         // lifetime, in which case its broadcast is long gone.
@@ -93,7 +110,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        LocalBroadcastManager.getInstance(this).unregisterReceiver(endpointReceiver)
+        if (registered) {
+            LocalBroadcastManager.getInstance(this).unregisterReceiver(endpointReceiver)
+            registered = false
+        }
         // Detached from the view tree first: destroying an attached WebView
         // throws on some OEM builds.
         webView?.let {

@@ -10,13 +10,55 @@
          service still runs; only its notification would be invisible. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!--
+      API 30+: path-based read/write over the whole shared volume.
+
+      Not MediaStore. The existing business logic reads the save tree BY PATH -
+      module/saved_backup.py enumerates it with os.listdir/os.path.getsize and
+      reopens the files to upload them, module/media_index.py scans it for
+      duplicate and skipped detection, and module/app.py:get_file_save_path
+      builds a nested chat_title/media_datetime tree. MediaStore offers no
+      equivalent enumerable app-defined directory tree, so adopting it would
+      mean rewriting all of that path-free and spreading platform differences
+      through business code. All-files access lets it run unchanged.
+
+      Declaring it grants nothing: it is an appop the user toggles on a system
+      screen, which is what OnboardingActivity exists to walk them through.
+      This build is sideload-only (an app store is an explicit non-goal), so
+      the distribution restrictions on this permission do not apply.
+    -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!--
+      API 24-29 predate scoped storage: plain WRITE_EXTERNAL_STORAGE is the
+      equivalent path access there. Capped at 29 so it is never requested on
+      devices where MANAGE_EXTERNAL_STORAGE is the real mechanism.
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <!--
+      Lets the onboarding screen open the one-tap "ignore battery
+      optimizations" dialog. Google Play restricts this permission; irrelevant
+      here, and without it that Intent silently does nothing.
+    -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
     <application
         android:allowBackup="false"
         android:label="TMD"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true">
+        <!--
+          The launcher entry is the onboarding screen, not the WebView: the
+          storage permission is a hard precondition for every download, so it
+          is checked before the UI that would use it is ever shown.
+
+          Android-only concepts (permission grants, vendor power management)
+          live in this native Activity and never enter the WebView, so the
+          HTML templates stay identical to the macOS build.
+        -->
         <activity
-            android:name=".MainActivity"
+            android:name=".OnboardingActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden">
             <intent-filter>
@@ -24,6 +66,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+          exported="false": only OnboardingActivity and the service's own
+          notification PendingIntent start this, both in-process. Nothing
+          outside the app should be able to open a screen whose first action
+          is to hand the WebView a URL carrying the session token.
+        -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
 
         <!--
           dataSync is the foreground service type for "transferring bytes the

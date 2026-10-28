@@ -53,43 +53,16 @@ class DownloadService : Service() {
         const val EXTRA_TOKEN = "token"
         const val EXTRA_ERROR = "error"
 
-        private const val EXTRA_OVERRIDES = "overrides"
-
         /** Set once the Python side has booted; read by late-arriving Activities. */
         @JvmStatic
         @Volatile
         var endpoint: Endpoint? = null
             private set
 
-        /**
-         * App-private directories to hand to `android_main.start`.
-         *
-         * The keys must be exactly the `module.platform_paths.Paths` field
-         * names: an unknown key raises KeyError on the Python side, which is
-         * deliberate - a typo here fails loudly instead of silently writing to
-         * a macOS path. Task 8 replaces this with the user-facing save path.
-         */
+        /** Start (or re-signal) the service. */
         @JvmStatic
-        fun defaultOverrides(context: Context): HashMap<String, String> {
-            val dataDir = File(context.filesDir, "tmd")
-            // getExternalFilesDir is app-private but visible over MTP, so a
-            // finished download can be copied off the device without granting
-            // any storage permission. It can be null if external storage is
-            // unavailable, hence the fallback.
-            val saveRoot = context.getExternalFilesDir(null) ?: context.filesDir
-            return hashMapOf(
-                "data_dir" to dataDir.absolutePath,
-                "save_path" to File(saveRoot, "downloads").absolutePath,
-                "temp_dir" to File(context.cacheDir, "temp").absolutePath,
-                "log_dir" to File(dataDir, "log").absolutePath,
-            )
-        }
-
-        /** Start (or re-signal) the service with the given path overrides. */
-        @JvmStatic
-        fun start(context: Context, overrides: HashMap<String, String>) {
+        fun start(context: Context) {
             val intent = Intent(context, DownloadService::class.java)
-                .putExtra(EXTRA_OVERRIDES, overrides)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -130,20 +103,17 @@ class DownloadService : Service() {
 
         if (!booting) {
             booting = true
-            // DEPRECATION: the typed getSerializableExtra overload is API 33+,
-            // and minSdk here is 24.
-            @Suppress("UNCHECKED_CAST", "DEPRECATION")
-            // A null intent means the system restarted us after killing the
-            // process (START_STICKY); there is no extras bundle then, so the
-            // defaults are recomputed.
+            // The paths are NOT carried in the Intent. A null intent means the
+            // system restarted us after reclaiming the process (START_STICKY)
+            // and there is no extras bundle then; anything that travelled as
+            // an extra would silently revert to a default on that path, and
+            // downloads would land somewhere other than where the user was
+            // told they would - with no error anywhere.
             //
-            // TASK 8 HAZARD: once the save path becomes a user choice rather
-            // than a constant, recomputing defaults here would silently
-            // restart downloads into the default directory. The chosen path
-            // must be persisted and re-read at this point instead.
-            val overrides = (intent?.getSerializableExtra(EXTRA_OVERRIDES)
-                as? HashMap<String, String>) ?: defaultOverrides(this)
-            worker.post { boot(overrides) }
+            // Instead there is exactly one source for the map, StorageBridge,
+            // and it is consulted here identically on a first start and on a
+            // sticky restart. `intent` is deliberately unused for paths.
+            worker.post { boot(StorageBridge.pathOverrides(this)) }
         }
 
         // START_STICKY: if Android reclaims the process under memory pressure
