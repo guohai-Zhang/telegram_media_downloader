@@ -17,7 +17,7 @@ from module.download_stat import reset_download_stat, update_download_status
 from module.get_chat_history_v2 import get_chat_history_v2
 from module.language import _t
 from module.media_index import MediaIndex, MediaInfo
-from module.resume import plan_resume
+from module.resume import clear_temp, plan_resume, write_marker
 from module.saved_backup import STATE_FILE_NAME as BACKUP_STATE_FILE_NAME
 from module.saved_backup import SavedBackup
 from module.pyrogram_extension import (
@@ -76,6 +76,7 @@ async def _stream_to_temp_file(
     message: pyrogram.types.Message,
     temp_file_name: str,
     media_size: int,
+    media_id: Optional[str],
     progress_args: tuple,
 ) -> str:
     """Download a message's media into its temp file, resuming if possible.
@@ -94,6 +95,9 @@ async def _stream_to_temp_file(
         Temporary download path the chunks are written to.
     media_size: int
         Size the finished file must have, as reported by Telegram.
+    media_id: Optional[str]
+        Telegram's `file_unique_id` of the media. A temp file left by
+        another media at the same path is discarded instead of appended to.
     progress_args: tuple
         Extra arguments passed to `update_download_status`.
 
@@ -103,11 +107,14 @@ async def _stream_to_temp_file(
         The temp file path holding the downloaded bytes.
 
     """
-    plan = plan_resume(temp_file_name, media_size, CHUNK_SIZE)
+    plan = plan_resume(temp_file_name, media_size, CHUNK_SIZE, media_id=media_id)
     if plan.discard_temp:
-        os.remove(temp_file_name)
-    elif plan.start_offset and os.path.getsize(temp_file_name) != plan.start_offset:
-        # drop the trailing chunk that cannot be proven complete
+        clear_temp(temp_file_name)
+    elif (
+        os.path.isfile(temp_file_name)
+        and os.path.getsize(temp_file_name) != plan.start_offset
+    ):
+        # drop the trailing bytes that cannot be proven to be a whole chunk
         with open(temp_file_name, "r+b") as temp_file:
             temp_file.truncate(plan.start_offset)
 
@@ -122,6 +129,7 @@ async def _stream_to_temp_file(
                 directory, _ = os.path.split(temp_file_name)
                 if directory:
                     os.makedirs(directory, exist_ok=True)
+                write_marker(temp_file_name, media_id, media_size)
                 # pylint: disable = R1732
                 temp_file = open(temp_file_name, "ab")
             temp_file.write(chunk)
@@ -161,7 +169,8 @@ def _check_download_finish(media_size: int, download_path: str, ui_file_name: st
             f"{download_size}, {_t('actual')}: "
             f"{media_size}, {_t('file name')}: {ui_file_name}"
         )
-        os.remove(download_path)
+        # drops the resume marker along with the unusable temp file
+        clear_temp(download_path)
         raise pyrogram.errors.exceptions.bad_request_400.BadRequest()
 
 
@@ -655,6 +664,7 @@ async def download_media(
                     message,
                     temp_file_name,
                     media_size,
+                    getattr(_media, "file_unique_id", None),
                     progress_args=(
                         message_id,
                         ui_file_name,
@@ -668,6 +678,8 @@ async def download_media(
                     _check_download_finish(media_size, temp_download_path, ui_file_name)
                     await asyncio.sleep(0.5)
                     _move_to_download_path(temp_download_path, file_name)
+                    # the temp file is gone, so its marker must go too
+                    clear_temp(temp_download_path)
                     # TODO: if not exist file size or media
                     downloaded = True
                     return DownloadStatus.SuccessDownload, file_name

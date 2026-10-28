@@ -46,3 +46,38 @@ class PlanResumeTestCase(unittest.TestCase):
         path = self._write(b"")
         plan = resume.plan_resume(path, 10 * CHUNK, CHUNK)
         self.assertEqual((plan.start_offset, plan.discard_temp), (0, False))
+
+    def test_sub_chunk_temp_starts_from_zero(self):
+        path = self._write(b"x" * 17)
+        plan = resume.plan_resume(path, 10 * CHUNK, CHUNK)
+        self.assertEqual((plan.start_offset, plan.discard_temp), (0, False))
+
+    def test_temp_without_marker_is_discarded(self):
+        path = self._write(b"x" * (3 * CHUNK))
+        plan = resume.plan_resume(path, 10 * CHUNK, CHUNK, media_id="A")
+        self.assertEqual((plan.start_offset, plan.discard_temp), (0, True))
+
+    def test_temp_of_another_media_is_discarded(self):
+        path = self._write(b"x" * (3 * CHUNK))
+        resume.write_marker(path, "B", 10 * CHUNK)
+        plan = resume.plan_resume(path, 10 * CHUNK, CHUNK, media_id="A")
+        self.assertEqual((plan.start_offset, plan.discard_temp), (0, True))
+
+    def test_temp_of_another_size_is_discarded(self):
+        path = self._write(b"x" * (3 * CHUNK))
+        resume.write_marker(path, "A", 9 * CHUNK)
+        plan = resume.plan_resume(path, 10 * CHUNK, CHUNK, media_id="A")
+        self.assertEqual((plan.start_offset, plan.discard_temp), (0, True))
+
+    def test_temp_with_matching_marker_resumes(self):
+        path = self._write(b"x" * (3 * CHUNK + 17))
+        resume.write_marker(path, "A", 10 * CHUNK)
+        plan = resume.plan_resume(path, 10 * CHUNK, CHUNK, media_id="A")
+        self.assertEqual((plan.start_offset, plan.discard_temp), (3 * CHUNK, False))
+
+    def test_clear_temp_removes_the_marker_too(self):
+        path = self._write(b"x" * CHUNK)
+        resume.write_marker(path, "A", 10 * CHUNK)
+        resume.clear_temp(path)
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(os.path.exists(resume.marker_path(path)))

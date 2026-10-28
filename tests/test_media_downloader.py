@@ -36,6 +36,7 @@ from module.pyrogram_extension import (
     record_download_status,
     reset_download_cache,
 )
+from module.resume import marker_path, write_marker
 
 from .test_common import (
     Chat,
@@ -1548,7 +1549,7 @@ class ResumeDownloadTestCase(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
         rest_app(MOCK_CONF)
 
-    def _message(self, msg_id: int, media_size: int):
+    def _message(self, msg_id: int, media_size: int, media_id: str = "A"):
         return MockMessage(
             id=msg_id,
             media=True,
@@ -1558,8 +1559,18 @@ class ResumeDownloadTestCase(unittest.TestCase):
                 file_name=f"clip{msg_id}.mp4",
                 mime_type="video/mp4",
                 file_size=media_size,
+                file_unique_id=media_id,
             ),
         )
+
+    @staticmethod
+    def _write_temp(temp_path: str, payload: bytes, marker_for=None, marker_size=0):
+        """Leave a temp file behind, optionally with a resume marker."""
+        os.makedirs(os.path.dirname(temp_path), exist_ok=True)
+        with open(temp_path, "wb") as handle:
+            handle.write(payload)
+        if marker_for is not None:
+            write_marker(temp_path, marker_for, marker_size)
 
     def _temp_path(self, message) -> str:
         _, temp_file_name, _ = self.loop.run_until_complete(
@@ -1601,9 +1612,9 @@ class ResumeDownloadTestCase(unittest.TestCase):
         media_size = 5 * chunk
         message = self._message(5001, media_size)
         temp_path = self._temp_path(message)
-        os.makedirs(os.path.dirname(temp_path), exist_ok=True)
-        with open(temp_path, "wb") as handle:
-            handle.write(b"x" * (3 * chunk + 17))
+        self._write_temp(
+            temp_path, b"x" * (3 * chunk + 17), marker_for="A", marker_size=media_size
+        )
 
         client = self._streaming_client([b"y" * chunk, b"y" * chunk])
         status, file_name = self._download(client, message)
@@ -1613,6 +1624,44 @@ class ResumeDownloadTestCase(unittest.TestCase):
         self.assertEqual(client.stream_media.call_args.kwargs["offset"], 3)
         self.assertEqual(os.path.getsize(file_name), media_size)
         self.assertFalse(os.path.exists(temp_path))
+        self.assertFalse(os.path.exists(marker_path(temp_path)))
+
+    def test_temp_file_of_another_media_is_discarded(self):
+        chunk = self.CHUNK
+        media_size = 2 * chunk
+        message = self._message(5003, media_size, media_id="A")
+        temp_path = self._temp_path(message)
+        # another media wrote this temp file at the same path
+        self._write_temp(
+            temp_path, b"x" * chunk, marker_for="B", marker_size=7 * chunk
+        )
+
+        client = self._streaming_client([b"y" * chunk, b"y" * chunk])
+        status, file_name = self._download(client, message)
+
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
+        self.assertEqual(client.stream_media.call_args.kwargs["offset"], 0)
+        self.assertEqual(os.path.getsize(file_name), media_size)
+        with open(file_name, "rb") as handle:
+            # none of the stranger's bytes survived into the download
+            self.assertEqual(handle.read(), b"y" * media_size)
+
+    def test_sub_chunk_temp_file_is_truncated_before_appending(self):
+        chunk = self.CHUNK
+        media_size = 2 * chunk
+        message = self._message(5004, media_size)
+        temp_path = self._temp_path(message)
+        # a partial flush at kill time left less than one whole chunk
+        self._write_temp(temp_path, b"x" * 17, marker_for="A", marker_size=media_size)
+
+        client = self._streaming_client([b"y" * chunk, b"y" * chunk])
+        status, file_name = self._download(client, message)
+
+        self.assertEqual(status, DownloadStatus.SuccessDownload)
+        self.assertEqual(client.stream_media.call_args.kwargs["offset"], 0)
+        self.assertEqual(os.path.getsize(file_name), media_size)
+        with open(file_name, "rb") as handle:
+            self.assertEqual(handle.read(), b"y" * media_size)
 
     def test_file_reference_expired_keeps_partial_and_resumes(self):
         chunk = self.CHUNK
