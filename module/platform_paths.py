@@ -61,48 +61,69 @@ def resolve(
 class MediaScanner:
     """De-duplicating adapter around a platform media-library registration.
 
-    A finished download is handed to `scan` exactly once per path, so the
-    gallery never ends up with two records for one file. Both a resumed
-    download that finally completes and a plain re-download of the same
-    message reach the completion callback with the same final path, which
-    is why the de-duplication lives here rather than at the call site.
+    A finished download is handed to `scan` once per *version* of a file.
+    A resumed download that finally completes and a plain re-download of
+    the same message both reach the completion callback with the same final
+    path and the same bytes; the second one is dropped here so the gallery
+    never ends up with two records, and the platform is spared a pointless
+    round trip through the scanner service.
 
-    The memory of what has been scanned is a bounded FIFO, not an unbounded
-    set: the process backing this is a foreground service that can live for
-    days, and an unbounded set would grow with every file it ever writes.
-    The bound costs nothing in correctness - re-registering a path the
-    scanner already knows updates the existing MediaStore row instead of
-    adding a second one - and it buys the opposite behaviour where it is
-    wanted: a file re-downloaded long after the first copy, with different
-    bytes, gets re-scanned so the gallery shows the new content.
+    The memory is keyed on file identity - path, size and modification time
+    - rather than on the path alone. Keying on the path would suppress the
+    scan when a file is genuinely replaced with different content, leaving
+    a stale size, duration and thumbnail in the gallery; keying on identity
+    means a changed file always re-registers and an unchanged one never
+    does, with no dependence on how many other files happened to complete
+    in between.
 
-    A scan that raises is logged here and the path is *not* remembered, so
-    the next completion of that path tries again. The caller's hook wrapper
-    contains failures as well; this layer catches them too so that a failed
-    scan cannot be mistaken for a successful one and suppressed forever.
+    The memory is also capped, to a few hundred entries, purely so that a
+    foreground service running for days does not accumulate one entry per
+    file it has ever written. Eviction is housekeeping, not part of the
+    de-duplication contract: re-registering a path the scanner already
+    knows updates the existing row rather than adding a second one, so an
+    evicted entry costs one redundant scan and nothing else.
+
+    A scan that raises is logged here and *not* remembered, so the next
+    completion of that path tries again. The caller's hook wrapper contains
+    failures as well; this layer catches them too so that a failed scan
+    cannot be mistaken for a successful one and suppressed forever. A file
+    whose identity cannot be read (it vanished, or the volume went away) is
+    scanned and not remembered, for the same reason.
 
     Parameters
     ----------
     scan: Callable[[str], None]
         Registers one existing file with the platform media library.
     remember: int
-        How many recently scanned paths to suppress repeats for.
+        How many recently scanned file versions to suppress repeats for.
     """
 
     def __init__(self, scan: Callable[[str], None], remember: int = 512):
         self._scan = scan
         self._remember = remember
-        self._seen: "OrderedDict[str, None]" = OrderedDict()
+        self._seen: "OrderedDict[tuple, None]" = OrderedDict()
 
     def __call__(self, path: str) -> None:
-        """Register `path`, unless it was registered a moment ago."""
-        if path in self._seen:
+        """Register `path`, unless this exact version of it is already known."""
+        identity = self._identity(path)
+        if identity is not None and identity in self._seen:
             return
         try:
             self._scan(path)
         except Exception as e:  # pylint: disable = broad-except
             logger.warning(f"media scan failed for {path}: {e}")
             return
-        self._seen[path] = None
+        if identity is None:
+            return
+        self._seen[identity] = None
         while len(self._seen) > self._remember:
             self._seen.popitem(last=False)
+
+    @staticmethod
+    def _identity(path: str) -> Optional[tuple]:
+        """What makes this file *this version* of itself, or None if unreadable."""
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return (path, stat.st_size, stat.st_mtime_ns)

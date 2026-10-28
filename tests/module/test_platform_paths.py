@@ -60,39 +60,74 @@ class PlatformPathsTestCase(unittest.TestCase):
 class MediaScannerTestCase(unittest.TestCase):
     """The completion callback that registers finished files with the gallery."""
 
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.scanned = []
+        self.scanner = platform_paths.MediaScanner(self.scanned.append)
+
+    def _file(self, name, content=b"one"):
+        """Create (or replace) a file and return its path."""
+        path = os.path.join(self.tmp, name)
+        with open(path, "wb") as handle:
+            handle.write(content)
+        return path
+
+    @staticmethod
+    def _retouch(path, content):
+        """Rewrite a file with a modification time that is certainly different."""
+        with open(path, "wb") as handle:
+            handle.write(content)
+        stat = os.stat(path)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
     def test_same_path_scanned_twice_registers_once(self):
-        scanned = []
-        scanner = platform_paths.MediaScanner(scanned.append)
-        scanner("/sdcard/TG/a.mp4")
-        scanner("/sdcard/TG/a.mp4")
-        self.assertEqual(scanned, ["/sdcard/TG/a.mp4"])
+        path = self._file("a.mp4")
+        self.scanner(path)
+        self.scanner(path)
+        self.assertEqual(self.scanned, [path])
 
     def test_different_paths_each_register(self):
-        scanned = []
-        scanner = platform_paths.MediaScanner(scanned.append)
-        scanner("/sdcard/TG/a.mp4")
-        scanner("/sdcard/TG/b.mp4")
-        self.assertEqual(scanned, ["/sdcard/TG/a.mp4", "/sdcard/TG/b.mp4"])
+        first, second = self._file("a.mp4"), self._file("b.mp4")
+        self.scanner(first)
+        self.scanner(second)
+        self.assertEqual(self.scanned, [first, second])
 
-    def test_remembered_paths_are_bounded(self):
-        scanned = []
-        scanner = platform_paths.MediaScanner(scanned.append, remember=2)
-        for name in ("a", "b", "c"):
-            scanner(f"/sdcard/TG/{name}.mp4")
-        # "a" has fallen out of the bounded memory, so it scans again
-        scanner("/sdcard/TG/a.mp4")
-        self.assertEqual(scanned[-1], "/sdcard/TG/a.mp4")
-        self.assertEqual(len(scanned), 4)
-        # ...but "c", still remembered, does not
-        scanner("/sdcard/TG/c.mp4")
-        self.assertEqual(len(scanned), 4)
+    def test_replaced_file_registers_again(self):
+        """A re-download with different bytes must refresh the gallery entry."""
+        path = self._file("a.mp4", b"one")
+        self.scanner(path)
+        self._retouch(path, b"different bytes")
+        self.scanner(path)
+        self.assertEqual(self.scanned, [path, path])
+
+    def test_untouched_file_never_registers_again(self):
+        """Repeats are suppressed by identity, not by how recent they were."""
+        path = self._file("a.mp4")
+        self.scanner(path)
+        for name in range(5):
+            self.scanner(self._file(f"filler{name}.mp4"))
+        self.scanner(path)
+        self.assertEqual(self.scanned.count(path), 1)
+
+    def test_memory_is_bounded(self):
+        """Old entries are evicted; the only cost is one redundant re-scan."""
+        scanner = platform_paths.MediaScanner(self.scanned.append, remember=2)
+        paths = [self._file(f"{name}.mp4") for name in ("a", "b", "c")]
+        for path in paths:
+            scanner(path)
+        self.assertEqual(len(self.scanned), 3)
+        scanner(paths[2])  # still remembered
+        self.assertEqual(len(self.scanned), 3)
+        scanner(paths[0])  # evicted, so scanned a second time
+        self.assertEqual(self.scanned[-1], paths[0])
+        self.assertEqual(len(self.scanned), 4)
 
     def test_scan_failure_is_contained(self):
-        def boom(path):
+        def boom(_path):
             raise OSError("no media scanner")
 
-        scanner = platform_paths.MediaScanner(boom)
-        scanner("/sdcard/TG/a.mp4")  # must not raise
+        platform_paths.MediaScanner(boom)(self._file("a.mp4"))  # must not raise
 
     def test_failed_scan_is_retried(self):
         calls = []
@@ -103,6 +138,14 @@ class MediaScannerTestCase(unittest.TestCase):
                 raise OSError("transient")
 
         scanner = platform_paths.MediaScanner(flaky)
-        scanner("/sdcard/TG/a.mp4")
-        scanner("/sdcard/TG/a.mp4")
+        path = self._file("a.mp4")
+        scanner(path)
+        scanner(path)
         self.assertEqual(len(calls), 2)
+
+    def test_vanished_file_is_scanned_but_not_remembered(self):
+        """An unreadable file must not be recorded as successfully scanned."""
+        missing = os.path.join(self.tmp, "gone.mp4")
+        self.scanner(missing)
+        self.scanner(missing)
+        self.assertEqual(self.scanned, [missing, missing])
