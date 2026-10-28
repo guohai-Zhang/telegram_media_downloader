@@ -341,3 +341,80 @@ class WebApiTestCase(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         rows = json.loads(self.client.get("/get_download_list?already_down=false").data)
         self.assertEqual([row["id"] for row in rows], ["7"])
+
+
+class StrictTokenTestCase(unittest.TestCase):
+    """`require_token_everywhere=True` must cover plain GETs as well.
+
+    On the desktop the server is reachable only by the user's own processes,
+    so the token-free GET pages are harmless. On Android every installed app
+    shares the loopback interface, and `GET /get_download_list` hands out chat
+    ids, message ids, file names and the full local save path. Hence the switch.
+    """
+
+    def setUp(self):
+        download_stat.reset_download_stat()
+        self.login_disabled = web.get_flask_app().config.get("LOGIN_DISABLED", False)
+        self.controller = FakeController()
+
+    def tearDown(self):
+        web._gui["controller"] = None
+        web._gui["token"] = ""
+        web._gui["native"] = None
+        web._gui["require_token_everywhere"] = False
+        web.get_flask_app().config["LOGIN_DISABLED"] = self.login_disabled
+        download_stat.reset_download_stat()
+
+    def _client(self, strict):
+        web.register_gui(self.controller, TOKEN, require_token_everywhere=strict)
+        return web.get_flask_app().test_client()
+
+    def test_desktop_get_pages_stay_token_free(self):
+        # pywebview loads the first page with no token in any header, so this
+        # must not regress: the desktop GUI would block its own first paint.
+        client = self._client(False)
+        self.assertEqual(client.get("/get_app_version").status_code, 200)
+        self.assertEqual(client.get("/get_download_list").status_code, 200)
+
+    def test_strict_mode_refuses_get_without_token(self):
+        client = self._client(True)
+        self.assertEqual(client.get("/get_download_list").status_code, 403)
+        self.assertEqual(client.get("/get_app_version").status_code, 403)
+        self.assertEqual(client.get("/static/gui/gui.js").status_code, 403)
+        self.assertEqual(client.get("/get_download_list?token=bad").status_code, 403)
+
+    def test_strict_mode_accepts_query_token_and_sets_cookie(self):
+        client = self._client(True)
+        res = client.get(f"/get_download_list?token={TOKEN}")
+        self.assertEqual(res.status_code, 200)
+        planted = res.headers.get("Set-Cookie", "")
+        self.assertIn(f"{web.GUI_COOKIE}={TOKEN}", planted)
+        self.assertIn("HttpOnly", planted)
+        # the cookie the first navigation left behind carries the subresource
+        # and in-page navigation requests that follow it
+        self.assertEqual(client.get("/get_download_list").status_code, 200)
+        self.assertEqual(client.get("/static/gui/gui.js").status_code, 200)
+
+    def test_strict_mode_accepts_the_header_too(self):
+        client = self._client(True)
+        res = client.get("/get_download_list", headers={"X-Token": TOKEN})
+        self.assertEqual(res.status_code, 200)
+
+    def test_strict_mode_keeps_api_header_only(self):
+        # The custom header forces a CORS preflight, which is what keeps a page
+        # open elsewhere from driving the API. A cookie would not, so neither
+        # the cookie nor the query string may ever be enough for /api/*.
+        client = self._client(True)
+        self.assertEqual(client.get(f"/api/status?token={TOKEN}").status_code, 403)
+        client.get(f"/get_download_list?token={TOKEN}")  # plants the cookie
+        self.assertEqual(client.get("/api/status").status_code, 403)
+        self.assertEqual(
+            client.get("/api/status", headers={"X-Token": TOKEN}).status_code, 200
+        )
+
+    def test_strict_mode_still_checks_the_host(self):
+        client = self._client(True)
+        res = client.get(
+            f"/get_download_list?token={TOKEN}", headers={"Host": "evil.example"}
+        )
+        self.assertEqual(res.status_code, 403)

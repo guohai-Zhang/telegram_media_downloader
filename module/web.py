@@ -38,9 +38,19 @@ web_login_users: dict = {}
 deAesCrypt = AesBase64("1234123412ABCDEF", "ABCDEF1234123412")
 
 # GUI mode state; stays empty when running as the CLI downloader
-_gui: Dict[str, Any] = {"controller": None, "token": "", "native": None}
+_gui: Dict[str, Any] = {
+    "controller": None,
+    "token": "",
+    "native": None,
+    # See register_gui / _check_gui_token. False keeps the desktop behaviour.
+    "require_token_everywhere": False,
+}
 # the only Host names the GUI server answers to (it listens on 127.0.0.1)
 _GUI_HOSTS = ("127.0.0.1", "localhost")
+# Name of the cookie that carries the token for requests which cannot set a
+# header: page navigations and subresources (CSS, JS, fonts) the browser
+# issues on its own. Planted from the ?token= on the first navigation.
+GUI_COOKIE = "tdl_token"
 
 
 class User(UserMixin):
@@ -105,17 +115,39 @@ def init_web(app: Application):
         ).start()
 
 
-def register_gui(controller: Any, token: str, native: Any = None) -> None:
+def register_gui(
+    controller: Any,
+    token: str,
+    native: Any = None,
+    require_token_everywhere: bool = False,
+) -> None:
     """Enable GUI mode: expose /api/* backed by `controller` and guarded by `token`.
 
     `native` is optional: it backs the /api/native/* routes (folder picker,
     reveal-in-Finder) that only make sense when a real app window exists.
     When it is not passed (or is None, e.g. the plain web/CLI server), those
     routes answer 404 instead of doing anything.
+
+    `require_token_everywhere` extends the token check from /api/* and POSTs
+    to *every* request, plain GET pages and static assets included. It is a
+    caller-supplied switch rather than a platform test on purpose: the server
+    has no business knowing what it runs on, and the difference is about who
+    else can reach the loopback interface.
+
+    Leave it False when the only processes that can reach the port belong to
+    the user (the macOS app): pywebview's first page load carries no header,
+    so turning it on there would block the GUI's own first paint.
+
+    Pass it True when the loopback interface is shared with software the user
+    did not choose - on Android every installed app can connect to
+    127.0.0.1:<port> and the Host check does nothing against a local client
+    that simply sends the right Host. Without this, `GET /get_download_list`
+    alone hands out chat ids, message ids, file names and the full save path.
     """
     _gui["controller"] = controller
     _gui["token"] = token
     _gui["native"] = native
+    _gui["require_token_everywhere"] = require_token_everywhere
     _flask_app.config["LOGIN_DISABLED"] = True
 
 
@@ -132,17 +164,43 @@ def make_web_server(host: str, port: int) -> Tuple[BaseWSGIServer, int]:
     return server, server.server_port
 
 
+def _token_matches(given: str) -> bool:
+    """Constant-time compare of a presented token against this launch's.
+
+    An unset token matches nothing, so a half-initialised GUI mode fails
+    closed rather than accepting the empty string from everyone.
+    """
+    expected = str(_gui["token"])
+    if not expected:
+        return False
+    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+
+
 @_flask_app.before_request
 def _check_gui_token():
-    """In GUI mode every /api call and every POST must carry the per-launch token.
+    """Guard every GUI-mode request. Read this before changing anything below.
 
-    A custom header forces a CORS preflight, so other web pages open in the
-    user's browser cannot forge these requests against 127.0.0.1.
+    Three checks, in order, and none of them is redundant:
 
-    Before that, every GUI-mode request must name 127.0.0.1 or localhost as
-    its Host: a DNS-rebinding page (evil.example re-resolved to 127.0.0.1)
-    is same-origin with itself and could otherwise read the GET pages that
-    need no token, such as the download list.
+    1. Host must be 127.0.0.1 or localhost. A DNS-rebinding page
+       (evil.example re-resolved to 127.0.0.1) is same-origin with itself,
+       so without this it could read whatever needs no token.
+
+    2. /api/* and every POST must carry the token in the X-Token *header*,
+       and only there. A custom header forces a CORS preflight, which a page
+       open in the user's browser cannot satisfy; a cookie or a query string
+       would be sent ambiently and would hand that page the API. So the
+       cookie and the query string are deliberately NOT accepted here.
+
+    3. Everything else - plain GET pages, static assets - needs the token too,
+       but only when `require_token_everywhere` was set (see register_gui).
+       Those requests are issued by the browser itself and cannot be given a
+       header, so the token may also arrive as ?token= (the first navigation)
+       or as the cookie that first navigation plants.
+
+    The temptation a later reader will feel is to collapse 2 and 3 into one
+    "needs a token" branch. Doing that would let the ambient cookie drive the
+    API, which is exactly what check 2 exists to prevent.
     """
     is_api = request.path.startswith("/api/")
     if _gui["controller"] is None:
@@ -150,10 +208,44 @@ def _check_gui_token():
     if request.host.rsplit(":", 1)[0].lower() not in _GUI_HOSTS:
         return jsonify({"ok": False, "error": "forbidden"}), 403
     if is_api or request.method == "POST":
-        given = request.headers.get("X-Token", "").encode("utf-8")
-        if not hmac.compare_digest(given, _gui["token"].encode("utf-8")):
+        if not _token_matches(request.headers.get("X-Token", "")):
+            return jsonify({"ok": False, "error": "forbidden"}), 403
+    elif _gui["require_token_everywhere"]:
+        presented = (
+            request.headers.get("X-Token")
+            or request.args.get("token")
+            or request.cookies.get(GUI_COOKIE)
+            or ""
+        )
+        if not _token_matches(presented):
             return jsonify({"ok": False, "error": "forbidden"}), 403
     return None
+
+
+@_flask_app.after_request
+def _plant_gui_cookie(response):
+    """Turn a valid ?token= into the cookie later browser-issued requests use.
+
+    Only the navigation that already proved it knows the token gets the
+    cookie, and only in the strict mode that needs one; the desktop server
+    never sets it. HttpOnly keeps it out of reach of page script (which uses
+    the ?token= it was loaded with), and SameSite=Lax keeps a cross-site
+    navigation from carrying it.
+    """
+    if (
+        _gui["controller"] is not None
+        and _gui["require_token_everywhere"]
+        and _token_matches(request.args.get("token") or "")
+        and request.cookies.get(GUI_COOKIE) != _gui["token"]
+    ):
+        response.set_cookie(
+            GUI_COOKIE,
+            _gui["token"],
+            httponly=True,
+            samesite="Lax",
+            path="/",
+        )
+    return response
 
 
 def _api(view: Callable[[Any], Any]) -> Callable[[], Any]:

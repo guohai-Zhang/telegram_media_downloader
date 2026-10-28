@@ -214,7 +214,13 @@ def start(overrides: Optional[Dict[str, str]] = None) -> int:
 
     # native=None: /api/native/* answer 404, which is right on Android - the
     # folder picker is gone and the save path arrives through `overrides`.
-    register_gui(controller, token(), native=None)
+    #
+    # require_token_everywhere=True: on Android the loopback interface is
+    # shared with every other installed app, so the plain GET pages the
+    # desktop leaves open - /get_download_list above all - must be guarded
+    # too. The WebView carries the token on its first navigation and then on
+    # the cookie that navigation plants.
+    register_gui(controller, token(), native=None, require_token_everywhere=True)
     _server, port = make_web_server("127.0.0.1", app.web_port)
     _start_thread(_server.serve_forever, "web")
     logger.info(f"Android web server listening on 127.0.0.1:{port}")

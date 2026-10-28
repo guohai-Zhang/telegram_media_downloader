@@ -108,7 +108,7 @@ android {
 dependencies {
     // The service hands the port and token to the Activity over
     // LocalBroadcastManager: an in-process channel no other app can receive.
-    // An implicit system broadcast would publish the token app-wide, and the
-    // web server's GET pages are not token-guarded yet (Task 7 owns that).
+    // An implicit system broadcast would publish the token app-wide, and on
+    // Android the token guards every route the server has.
     implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.0.0'
 }

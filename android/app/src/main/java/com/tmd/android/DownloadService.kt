@@ -44,9 +44,9 @@ class DownloadService : Service() {
          *
          * LocalBroadcastManager never leaves the process, so the token cannot
          * be read by a co-resident app - unlike an implicit system broadcast.
-         * This matters more than usual here: the web server's plain GET pages
-         * are not token-guarded yet, so the token is the only thing standing
-         * between another app and the download list.
+         * This matters more than usual here: under `require_token_everywhere`
+         * the token guards every route, so knowing it is the whole of the
+         * access control between another app and the download list.
          */
         const val ACTION_ENDPOINT = "com.tmd.android.DOWNLOAD_SERVICE_ENDPOINT"
         const val EXTRA_PORT = "port"
