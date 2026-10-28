@@ -672,6 +672,17 @@ Expected: FAIL
 
 复用 `index.html:20` 的 `data-native` 既有模式，不新增模板文件。
 
+- [ ] **Step 4: 页脚不再把 token 印在屏幕上（控制器裁定并入）**
+
+共享模板页脚渲染「浏览器访问: .../?token=...」，把实时 token 显示在界面上。桌面无害，Android 上会被系统无需用户操作就抓取的**最近任务缩略图**、任意截图/录屏、以及屏幕朗读无障碍服务读到——而 token 已是该平台唯一的访问控制。
+
+**采用两端一致的省略，而非只改 Android**：两个平台都把页脚里的 token 截断/省略，另补一个「复制带 token 的链接」的操作，桌面「在浏览器里打开」的用例不丢，模板完全不分叉。先写失败测试断言渲染结果中不含完整 token。
+
+- [ ] **Step 5: 并入两条 Task 7 结转的 Minor**
+
+- `module/web.py` 的 `_plant_gui_cookie`（after_request 钩子）未复查 Host：带有效 `?token=` 但 `Host: evil.example` 的请求会拿到 403 正文**外加一个 Set-Cookie**。不可利用，但该钩子应与 before_request 共享同一前置条件，否则两者会漂移。补一个条件即可。
+- `android_main.py:163-168` 把 `_interrupted_notice` 从 `notices` 列表中移除，消除中断提示重复显示（页内横幅 + 原生对话框各一次）。**修法必须在 Python 侧**：反过来改 `MainActivity.kt` 会让页面保留文本而压掉对话框，方向是错的。
+
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `py.test tests/module/test_web_api.py -v`
