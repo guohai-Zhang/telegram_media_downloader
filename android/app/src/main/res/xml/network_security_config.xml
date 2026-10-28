@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The WebView loads the Flask server at http://127.0.0.1:<port>, which
+  targetSdk 34 blocks unless cleartext is permitted explicitly.
+
+  This permits cleartext for the loopback addresses only, instead of the
+  blanket android:usesCleartextTraffic="true". Everything the app talks to
+  over the network - Telegram's API, update checks - stays under the default
+  policy and so can never silently fall back to plain HTTP.
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

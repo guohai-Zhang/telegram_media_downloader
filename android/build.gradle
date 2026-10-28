@@ -4,4 +4,7 @@ plugins {
     // so neither version moves on its own.
     id 'com.android.application' version '8.6.1' apply false
     id 'com.chaquo.python' version '15.0.1' apply false
+    // Kotlin is used for the foreground service only; 2.1.21 is the Kotlin
+    // Gradle plugin release that supports AGP 8.6.x. MainActivity stays Java.
+    id 'org.jetbrains.kotlin.android' version '2.1.21' apply false
 }

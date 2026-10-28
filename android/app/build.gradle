@@ -1,6 +1,7 @@
 plugins {
     id 'com.android.application'
     id 'com.chaquo.python'
+    id 'org.jetbrains.kotlin.android'
 }
 
 android {
@@ -78,6 +79,19 @@ android {
                 exclude "**/__pycache__/**"
                 exclude "**/*.pyc"
                 exclude "**/parser.out"
+                // Defence in depth: `srcDir "../.."` is a filesystem include,
+                // not a VCS-aware one, so anything a developer leaves under
+                // module/ or utils/ would ship inside the APK. A Telegram
+                // session file or a filled-in config.yaml is a credential, so
+                // they are excluded by pattern rather than trusted to be
+                // absent. parsetab.py is an untracked ply artifact that would
+                // otherwise freeze a stale parse table into a read-only
+                // source directory.
+                exclude "**/*.session*"
+                exclude "**/*.session-journal"
+                exclude "**/config.yaml"
+                exclude "**/data.yaml"
+                exclude "**/parsetab.py"
             }
         }
     }
@@ -86,4 +100,16 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+dependencies {
+    // The service hands the port and token to the Activity over
+    // LocalBroadcastManager: an in-process channel no other app can receive.
+    // An implicit system broadcast would publish the token app-wide, and the
+    // web server's GET pages are not token-guarded yet (Task 7 owns that).
+    implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.0.0'
 }
