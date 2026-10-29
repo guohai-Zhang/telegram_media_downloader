@@ -19,6 +19,8 @@ _download_result: dict = {}
 _total_download_speed: int = 0
 _total_download_size: int = 0
 _last_download_time: float = time.time()
+# bytes received since the run started, never reset by the speed sampler
+_downloaded_bytes: int = 0
 _download_state: DownloadState = DownloadState.Downloading
 
 
@@ -30,6 +32,20 @@ def get_download_result() -> dict:
 def get_total_download_speed() -> int:
     """get total download speed"""
     return _total_download_speed
+
+
+def get_downloaded_bytes() -> int:
+    """Bytes received since the run started."""
+    return _downloaded_bytes
+
+
+def has_active_download() -> bool:
+    """Whether any file of this run is still being received."""
+    return any(
+        item["down_byte"] < item["total_size"]
+        for messages in _download_result.values()
+        for item in messages.values()
+    )
 
 
 def get_download_state() -> DownloadState:
@@ -51,7 +67,9 @@ def reset_download_stat():
     global _total_download_size
     global _last_download_time
     global _download_state
+    global _downloaded_bytes
     _download_result.clear()
+    _downloaded_bytes = 0
     _total_download_speed = 0
     _total_download_size = 0
     _last_download_time = time.time()
@@ -73,6 +91,7 @@ async def update_download_status(
     global _total_download_speed
     global _total_download_size
     global _last_download_time
+    global _downloaded_bytes
 
     if node.is_stop_transmission:
         client.stop_transmission()
@@ -97,6 +116,7 @@ async def update_download_status(
         end_time = _download_result[chat_id][message_id]["end_time"]
 
         _total_download_size += down_byte - last_download_byte
+        _downloaded_bytes += down_byte - last_download_byte
         each_second_total_download += down_byte - last_download_byte
 
         if cur_time - last_time >= 1.0:
@@ -125,6 +145,7 @@ async def update_download_status(
             "task_id": node.task_id,
         }
         _total_download_size += down_byte
+        _downloaded_bytes += down_byte
 
     if cur_time - _last_download_time >= 1.0:
         # update speed

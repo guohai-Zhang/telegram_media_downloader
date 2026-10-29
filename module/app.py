@@ -457,6 +457,9 @@ class Application:
         self.debug_web: bool = False
         self.log_level: str = "INFO"
         self.start_timeout: int = 60
+        self.speed_watchdog: bool = False
+        self.speed_watchdog_min_kb: int = 200
+        self.speed_watchdog_window: int = 30
         self.allowed_user_ids: yaml.comments.CommentedSeq = yaml.comments.CommentedSeq(
             []
         )
@@ -590,6 +593,13 @@ class Application:
 
         self.start_timeout = get_config(
             _config, "start_timeout", self.start_timeout, int
+        )
+        self.speed_watchdog = get_config(_config, "speed_watchdog", False, bool)
+        self.speed_watchdog_min_kb = get_config(
+            _config, "speed_watchdog_min_kb", 200, int
+        )
+        self.speed_watchdog_window = get_config(
+            _config, "speed_watchdog_window", 30, int
         )
 
         self.allowed_user_ids = get_config(

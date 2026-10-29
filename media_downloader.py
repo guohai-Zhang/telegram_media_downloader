@@ -19,6 +19,7 @@ from module.language import _t
 from module.media_index import MediaIndex, MediaInfo
 from module.saved_backup import STATE_FILE_NAME as BACKUP_STATE_FILE_NAME
 from module.saved_backup import SavedBackup
+from module.speed_watchdog import speed_watchdog
 from module.pyrogram_extension import (
     HookClient,
     fetch_message,
@@ -863,6 +864,8 @@ async def start_download(client: pyrogram.Client):
     _run_tasks.append(asyncio.ensure_future(download_all_chat(client)))
     for _ in range(app.max_download_task):
         _run_tasks.append(asyncio.ensure_future(worker(client)))
+    if app.speed_watchdog:
+        _run_tasks.append(asyncio.ensure_future(speed_watchdog(client, app)))
     _backup_task = asyncio.ensure_future(
         _get_saved_backup().run(client, _all_chats_finished)
     )
