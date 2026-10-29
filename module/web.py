@@ -16,6 +16,7 @@ import utils
 from module.app import Application
 from module.download_stat import (
     DownloadState,
+    file_download_speed,
     get_download_result,
     get_download_state,
     get_total_download_speed,
@@ -414,7 +415,7 @@ def get_download_list():
                     "filename": os.path.basename(value["file_name"]),
                     "total_size": format_byte(total_size),
                     "download_progress": f"{progress}",
-                    "download_speed": format_byte(value["download_speed"]) + "/s",
+                    "download_speed": format_byte(file_download_speed(value)) + "/s",
                     "save_path": value["file_name"].replace("\\", "/"),
                 }
             )

@@ -1,8 +1,10 @@
 """Download Stat"""
 import asyncio
 import time
+from collections import deque
 from enum import Enum
 
+from loguru import logger
 from pyrogram import Client
 
 from module.app import TaskNode
@@ -16,10 +18,35 @@ class DownloadState(Enum):
 
 
 _download_result: dict = {}
-_total_download_speed: int = 0
-_total_download_size: int = 0
-_last_download_time: float = time.time()
+_total_downloaded: int = 0
+# (time, cumulative bytes) over all files, newest last
+_total_samples: deque = deque()
 _download_state: DownloadState = DownloadState.Downloading
+
+# pyrogram reports progress once per 1MB chunk, so a slow file may report only
+# every few tens of seconds. Speeds are averaged over this window and measured
+# up to *now*, so a stalled transfer decays towards 0 instead of freezing on
+# its last value.
+SPEED_WINDOW = 10.0
+# a gap between two chunks this long is worth a line in the log
+SLOW_CHUNK_SECONDS = 5.0
+
+
+def _push_sample(samples: deque, now: float, total: int):
+    samples.append((now, total))
+    # keep exactly one sample at or before the window start, as the anchor
+    while len(samples) > 2 and now - samples[1][0] >= SPEED_WINDOW:
+        samples.popleft()
+
+
+def _window_speed(samples, now: float) -> int:
+    if not samples:
+        return 0
+    anchor_time, anchor_bytes = samples[0]
+    elapsed = now - anchor_time
+    if elapsed <= 0:
+        return 0
+    return max(int((samples[-1][1] - anchor_bytes) / elapsed), 0)
 
 
 def get_download_result() -> dict:
@@ -27,9 +54,19 @@ def get_download_result() -> dict:
     return _download_result
 
 
-def get_total_download_speed() -> int:
-    """get total download speed"""
-    return _total_download_speed
+def file_download_speed(entry: dict, now: float = None) -> int:
+    """Smoothed speed of one _download_result entry, in bytes per second."""
+    if entry.get("down_byte") == entry.get("total_size"):
+        return 0
+    samples = entry.get("samples")
+    if samples is None:
+        return int(entry.get("download_speed", 0))
+    return _window_speed(samples, time.time() if now is None else now)
+
+
+def get_total_download_speed(now: float = None) -> int:
+    """Smoothed speed over all files, in bytes per second."""
+    return _window_speed(_total_samples, time.time() if now is None else now)
 
 
 def get_download_state() -> DownloadState:
@@ -47,14 +84,11 @@ def set_download_state(state: DownloadState):
 def reset_download_stat():
     """Clear per-run progress so a new download run starts from a clean slate."""
     # pylint: disable = W0603
-    global _total_download_speed
-    global _total_download_size
-    global _last_download_time
+    global _total_downloaded
     global _download_state
     _download_result.clear()
-    _total_download_speed = 0
-    _total_download_size = 0
-    _last_download_time = time.time()
+    _total_downloaded = 0
+    _total_samples.clear()
     _download_state = DownloadState.Downloading
 
 
@@ -68,11 +102,8 @@ async def update_download_status(
     client: Client,
 ):
     """update_download_status"""
-    cur_time = time.time()
     # pylint: disable = W0603
-    global _total_download_speed
-    global _total_download_size
-    global _last_download_time
+    global _total_downloaded
 
     if node.is_stop_transmission:
         client.stop_transmission()
@@ -84,53 +115,47 @@ async def update_download_status(
             client.stop_transmission()
         await asyncio.sleep(1)
 
+    cur_time = time.time()
     if not _download_result.get(chat_id):
         _download_result[chat_id] = {}
 
-    if _download_result[chat_id].get(message_id):
-        last_download_byte = _download_result[chat_id][message_id]["down_byte"]
-        last_time = _download_result[chat_id][message_id]["end_time"]
-        download_speed = _download_result[chat_id][message_id]["download_speed"]
-        each_second_total_download = _download_result[chat_id][message_id][
-            "each_second_total_download"
-        ]
-        end_time = _download_result[chat_id][message_id]["end_time"]
-
-        _total_download_size += down_byte - last_download_byte
-        each_second_total_download += down_byte - last_download_byte
-
-        if cur_time - last_time >= 1.0:
-            download_speed = int(each_second_total_download / (cur_time - last_time))
-            end_time = cur_time
-            each_second_total_download = 0
-
-        download_speed = max(download_speed, 0)
-
-        _download_result[chat_id][message_id]["down_byte"] = down_byte
-        _download_result[chat_id][message_id]["end_time"] = end_time
-        _download_result[chat_id][message_id]["download_speed"] = download_speed
-        _download_result[chat_id][message_id][
-            "each_second_total_download"
-        ] = each_second_total_download
-    else:
-        each_second_total_download = down_byte
-        _download_result[chat_id][message_id] = {
-            "down_byte": down_byte,
+    entry = _download_result[chat_id].get(message_id)
+    if entry is None:
+        entry = {
+            "down_byte": 0,
             "total_size": total_size,
             "file_name": file_name,
             "start_time": start_time,
-            "end_time": cur_time,
-            "download_speed": down_byte / (cur_time - start_time),
-            "each_second_total_download": each_second_total_download,
+            "end_time": start_time,
+            "download_speed": 0,
             "task_id": node.task_id,
+            "samples": deque([(start_time, 0)]),
+            "chunks": 0,
+            "max_gap": 0.0,
         }
-        _total_download_size += down_byte
+        _download_result[chat_id][message_id] = entry
 
-    if cur_time - _last_download_time >= 1.0:
-        # update speed
-        _total_download_speed = int(
-            _total_download_size / (cur_time - _last_download_time)
+    # time spent waiting for this chunk: tells a throttled server (every chunk
+    # equally slow) apart from a flaky link (occasional long stalls)
+    gap = cur_time - entry["end_time"]
+    if gap >= SLOW_CHUNK_SECONDS:
+        logger.info(
+            f"slow chunk: {file_name} waited {gap:.1f}s for "
+            f"{down_byte - entry['down_byte']} bytes"
         )
-        _total_download_speed = max(_total_download_speed, 0)
-        _total_download_size = 0
-        _last_download_time = cur_time
+    _total_downloaded += max(down_byte - entry["down_byte"], 0)
+    entry["down_byte"] = down_byte
+    entry["end_time"] = cur_time
+    entry["chunks"] += 1
+    entry["max_gap"] = max(entry["max_gap"], gap)
+    _push_sample(entry["samples"], cur_time, down_byte)
+    _push_sample(_total_samples, cur_time, _total_downloaded)
+    entry["download_speed"] = _window_speed(entry["samples"], cur_time)
+
+    if down_byte == total_size:
+        spent = max(cur_time - start_time, 0.001)
+        logger.info(
+            f"download stat: {file_name} {total_size} bytes in {spent:.1f}s, "
+            f"avg {int(total_size / spent)} B/s, {entry['chunks']} chunks, "
+            f"slowest chunk {entry['max_gap']:.1f}s"
+        )
