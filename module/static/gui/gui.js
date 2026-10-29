@@ -289,6 +289,8 @@ layui.use(['element', 'layer'], function () {
     f.find('[name=save_path]').val(c.save_path);
     f.find('[name=max_download_task]').val(c.max_download_task);
     f.find('[name=max_backup_task]').val(c.max_backup_task);
+    f.find('[name=speed_watchdog]').prop('checked', !!c.speed_watchdog);
+    f.find('[name=speed_watchdog_min_kb]').val(c.speed_watchdog_min_kb);
     f.find('[name=media_types]').each(function () {
       this.checked = c.media_types.indexOf(this.value) >= 0;
     });
@@ -316,7 +318,9 @@ layui.use(['element', 'layer'], function () {
       save_path: f.find('[name=save_path]').val(),
       media_types: f.find('[name=media_types]:checked').map(function () { return this.value; }).get(),
       max_download_task: f.find('[name=max_download_task]').val(),
-      max_backup_task: f.find('[name=max_backup_task]').val()
+      max_backup_task: f.find('[name=max_backup_task]').val(),
+      speed_watchdog: f.find('[name=speed_watchdog]').prop('checked'),
+      speed_watchdog_min_kb: f.find('[name=speed_watchdog_min_kb]').val()
     };
   }
 

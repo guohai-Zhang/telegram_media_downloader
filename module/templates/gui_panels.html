@@ -63,6 +63,13 @@
           <input class="layui-input gui-narrow" type="number" min="1" max="10" name="max_backup_task">
           <span class="gui-tip">同时上传到收藏夹的文件数，一般保持默认 3；月份仍按从旧到新依次同步</span>
         </div>
+        <div class="gui-row"><label>掉速自动重连</label>
+          <label><input type="checkbox" name="speed_watchdog"> 开启</label>
+          <span>低于</span>
+          <input class="layui-input gui-narrow" type="number" min="1" name="speed_watchdog_min_kb">
+          <span>KB/s 持续 30 秒时重连</span>
+          <span class="gui-tip">走代理下载变慢时自动断开重连，效果等同于在代理软件里重新测速；修改后下次开始下载时生效</span>
+        </div>
       </div>
     </fieldset>
     <div class="gui-row">

@@ -301,6 +301,8 @@ class GuiConfigTestCase(unittest.TestCase):
                 "media_types": ["photo", "video"],
                 "max_download_task": 5,
                 "max_backup_task": 3,
+                "speed_watchdog": False,
+                "speed_watchdog_min_kb": 200,
                 "skip_duplicate_media": True,
                 "duplicate_min_size_mb": 1,
             },

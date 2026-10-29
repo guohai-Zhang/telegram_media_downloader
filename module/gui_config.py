@@ -400,6 +400,12 @@ def validate_basic_config(form: Dict[str, Any]) -> Dict[str, Any]:
 
     max_download_task = _task_count(form, "max_download_task", 5, "同时下载文件数")
     max_backup_task = _task_count(form, "max_backup_task", 3, "同时备份文件数")
+    try:
+        speed_watchdog_min_kb = int(form.get("speed_watchdog_min_kb", 200))
+    except (TypeError, ValueError):
+        speed_watchdog_min_kb = 0
+    if speed_watchdog_min_kb <= 0:
+        raise GuiError("自动重连的速度阈值应为正整数（KB/s）")
 
     return {
         "api_id": api_id,
@@ -409,6 +415,8 @@ def validate_basic_config(form: Dict[str, Any]) -> Dict[str, Any]:
         "media_types": [item for item in DEFAULT_MEDIA_TYPES if item in media_types],
         "max_download_task": max_download_task,
         "max_backup_task": max_backup_task,
+        "speed_watchdog": bool(form.get("speed_watchdog")),
+        "speed_watchdog_min_kb": speed_watchdog_min_kb,
     }
 
 
@@ -422,6 +430,8 @@ def write_basic_config(path: str, basic: Dict[str, Any]) -> None:
         "media_types",
         "max_download_task",
         "max_backup_task",
+        "speed_watchdog",
+        "speed_watchdog_min_kb",
     ):
         data[key] = basic[key]
     if basic["proxy"]:
@@ -441,6 +451,8 @@ def read_basic_config(app: Any) -> Dict[str, Any]:
         "media_types": list(app.media_types),
         "max_download_task": app.max_download_task,
         "max_backup_task": app.max_backup_task,
+        "speed_watchdog": app.speed_watchdog,
+        "speed_watchdog_min_kb": app.speed_watchdog_min_kb,
         "skip_duplicate_media": app.skip_duplicate_media,
         "duplicate_min_size_mb": app.duplicate_min_size_mb,
     }

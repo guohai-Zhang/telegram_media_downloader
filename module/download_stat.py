@@ -69,6 +69,20 @@ def get_total_download_speed(now: float = None) -> int:
     return _window_speed(_total_samples, time.time() if now is None else now)
 
 
+def get_downloaded_bytes() -> int:
+    """Bytes received since the run started."""
+    return _total_downloaded
+
+
+def has_active_download() -> bool:
+    """Whether any file of this run is still being received."""
+    return any(
+        item["down_byte"] < item["total_size"]
+        for messages in _download_result.values()
+        for item in messages.values()
+    )
+
+
 def get_download_state() -> DownloadState:
     """get download state"""
     return _download_state
