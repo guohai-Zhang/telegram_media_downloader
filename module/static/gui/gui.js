@@ -291,6 +291,9 @@ layui.use(['element', 'layer'], function () {
     f.find('[name=max_backup_task]').val(c.max_backup_task);
     f.find('[name=speed_watchdog]').prop('checked', !!c.speed_watchdog);
     f.find('[name=speed_watchdog_min_kb]').val(c.speed_watchdog_min_kb);
+    f.find('[name=fast_download]').prop('checked', !!c.fast_download);
+    f.find('[name=fast_download_connections]').val(c.fast_download_connections);
+    f.find('[name=fast_download_chunks]').val(c.fast_download_chunks);
     f.find('[name=media_types]').each(function () {
       this.checked = c.media_types.indexOf(this.value) >= 0;
     });
@@ -320,7 +323,10 @@ layui.use(['element', 'layer'], function () {
       max_download_task: f.find('[name=max_download_task]').val(),
       max_backup_task: f.find('[name=max_backup_task]').val(),
       speed_watchdog: f.find('[name=speed_watchdog]').prop('checked'),
-      speed_watchdog_min_kb: f.find('[name=speed_watchdog_min_kb]').val()
+      speed_watchdog_min_kb: f.find('[name=speed_watchdog_min_kb]').val(),
+      fast_download: f.find('[name=fast_download]').prop('checked'),
+      fast_download_connections: f.find('[name=fast_download_connections]').val(),
+      fast_download_chunks: f.find('[name=fast_download_chunks]').val()
     };
   }
 

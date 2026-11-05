@@ -20,6 +20,7 @@ from loguru import logger
 
 from module.app import Application
 from module.download_stat import get_downloaded_bytes, has_active_download
+from module.fast_download import pooled_sessions
 
 # a reconnect counts as having helped when it lifts the speed by this much.
 # An absolute target (back above min_speed) would never be reached on a link
@@ -60,7 +61,14 @@ async def reconnect_media_sessions(client: pyrogram.Client):
     Downloads in progress keep their Session object (pyrogram's get_file holds
     it for the whole file), so they continue on the new connection.
     """
-    for session in list(client.media_sessions.values()):
+    # the pool's first entry is pyrogram's own cached session, so dedupe by
+    # identity rather than restarting it twice
+    sessions = list(client.media_sessions.values()) + pooled_sessions(client)
+    seen = set()
+    for session in sessions:
+        if id(session) in seen:
+            continue
+        seen.add(id(session))
         await session.restart()
         # requests sent on the old connection will never be answered; fail
         # them now so Session.invoke retries at once instead of after its

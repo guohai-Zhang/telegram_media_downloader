@@ -276,6 +276,25 @@ class GuiConfigTestCase(unittest.TestCase):
         self.assertEqual(data["max_concurrent_transmissions"], 3)
         self.assertEqual(data["max_download_task"], 5)
 
+    def test_fast_download_settings_round_trip(self):
+        ensure_config_file(self.config_path, self.save_path)
+        form = self.form()
+        form["fast_download"] = "on"
+        form["fast_download_connections"] = "6"
+        form["fast_download_chunks"] = "8"
+        write_basic_config(self.config_path, validate_basic_config(form))
+        data = load_yaml(self.config_path)
+        self.assertTrue(data["fast_download"])
+        self.assertEqual(data["fast_download_connections"], 6)
+        self.assertEqual(data["fast_download_chunks"], 8)
+
+    def test_too_many_connections_is_rejected(self):
+        """An unbounded pool would just buy a FloodWait."""
+        form = self.form()
+        form["fast_download_connections"] = "99"
+        with self.assertRaises(GuiError):
+            validate_basic_config(form)
+
     def test_write_basic_config_does_not_add_concurrent_transmissions(self):
         ensure_config_file(self.config_path, self.save_path)
         write_basic_config(self.config_path, validate_basic_config(self.form()))
@@ -303,6 +322,9 @@ class GuiConfigTestCase(unittest.TestCase):
                 "max_backup_task": 3,
                 "speed_watchdog": False,
                 "speed_watchdog_min_kb": 200,
+                "fast_download": False,
+                "fast_download_connections": 4,
+                "fast_download_chunks": 4,
                 "skip_duplicate_media": True,
                 "duplicate_min_size_mb": 1,
             },

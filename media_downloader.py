@@ -999,6 +999,10 @@ def _set_transmissions(client: pyrogram.Client):
     pyrogram allows one transfer at a time unless told otherwise, which would
     turn max_backup_task parallel uploads back into a queue.
     """
+    # read on every get_file, so a settings change takes effect next run
+    client.fast_download = app.fast_download
+    client.fast_download_connections = app.fast_download_connections
+    client.fast_download_chunks = app.fast_download_chunks
     set_max_concurrent_transmissions(
         client, max(app.max_concurrent_transmissions, app.max_backup_task)
     )

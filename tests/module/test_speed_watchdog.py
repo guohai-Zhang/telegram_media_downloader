@@ -48,6 +48,21 @@ class SpeedWatchdogTestCase(unittest.TestCase):
             self.assertEqual(s.restarted, 1)
             self.assertTrue(s.results[1].event.is_set())
 
+    def test_reconnect_covers_pooled_sessions_exactly_once(self):
+        """The extra connections fast_download opens must be restarted too.
+
+        The pool's first entry is pyrogram's own cached session, so a naive
+        restart of both collections would restart it twice.
+        """
+        shared, extra, other = FakeSession(), FakeSession(), FakeSession()
+        client = SimpleNamespace(
+            media_sessions={2: shared, 4: other},
+            media_session_pool={2: [shared, extra]},
+        )
+        run(reconnect_media_sessions(client))
+        for s in (shared, extra, other):
+            self.assertEqual(s.restarted, 1)
+
     def test_watchdog_reconnects_when_slow(self):
         app = SimpleNamespace(speed_watchdog_window=5, speed_watchdog_min_kb=200)
         calls = []

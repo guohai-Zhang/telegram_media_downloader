@@ -63,6 +63,14 @@
           <input class="layui-input gui-narrow" type="number" min="1" max="10" name="max_backup_task">
           <span class="gui-tip">同时上传到收藏夹的文件数，一般保持默认 3；月份仍按从旧到新依次同步</span>
         </div>
+        <div class="gui-row"><label>多连接加速下载</label>
+          <label><input type="checkbox" name="fast_download"> 开启</label>
+          <span>连接数</span>
+          <input class="layui-input gui-narrow" type="number" min="1" max="10" name="fast_download_connections">
+          <span>每个文件并行分片</span>
+          <input class="layui-input gui-narrow" type="number" min="1" max="10" name="fast_download_chunks">
+          <span class="gui-tip">默认每个文件只用一条连接、一次只取 1MB，速度被延迟锁死；开启后多连接并行取片，高延迟代理下提升最明显。调太大会触发 Telegram 限流（FloodWait）反而更慢，建议从 4 / 4 开始；两项都填 1 等同于关闭。修改后下次开始下载时生效</span>
+        </div>
         <div class="gui-row"><label>掉速自动重连</label>
           <label><input type="checkbox" name="speed_watchdog"> 开启</label>
           <span>低于</span>

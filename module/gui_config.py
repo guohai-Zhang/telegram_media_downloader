@@ -407,6 +407,11 @@ def validate_basic_config(form: Dict[str, Any]) -> Dict[str, Any]:
     if speed_watchdog_min_kb <= 0:
         raise GuiError("自动重连的速度阈值应为正整数（KB/s）")
 
+    fast_download_connections = _task_count(
+        form, "fast_download_connections", 4, "下载连接数"
+    )
+    fast_download_chunks = _task_count(form, "fast_download_chunks", 4, "并行分片数")
+
     return {
         "api_id": api_id,
         "api_hash": api_hash,
@@ -417,6 +422,9 @@ def validate_basic_config(form: Dict[str, Any]) -> Dict[str, Any]:
         "max_backup_task": max_backup_task,
         "speed_watchdog": bool(form.get("speed_watchdog")),
         "speed_watchdog_min_kb": speed_watchdog_min_kb,
+        "fast_download": bool(form.get("fast_download")),
+        "fast_download_connections": fast_download_connections,
+        "fast_download_chunks": fast_download_chunks,
     }
 
 
@@ -432,6 +440,9 @@ def write_basic_config(path: str, basic: Dict[str, Any]) -> None:
         "max_backup_task",
         "speed_watchdog",
         "speed_watchdog_min_kb",
+        "fast_download",
+        "fast_download_connections",
+        "fast_download_chunks",
     ):
         data[key] = basic[key]
     if basic["proxy"]:
@@ -453,6 +464,9 @@ def read_basic_config(app: Any) -> Dict[str, Any]:
         "max_backup_task": app.max_backup_task,
         "speed_watchdog": app.speed_watchdog,
         "speed_watchdog_min_kb": app.speed_watchdog_min_kb,
+        "fast_download": app.fast_download,
+        "fast_download_connections": app.fast_download_connections,
+        "fast_download_chunks": app.fast_download_chunks,
         "skip_duplicate_media": app.skip_duplicate_media,
         "duplicate_min_size_mb": app.duplicate_min_size_mb,
     }

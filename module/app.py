@@ -468,6 +468,9 @@ class Application:
         self.log_level: str = "INFO"
         self.start_timeout: int = 60
         self.speed_watchdog: bool = False
+        self.fast_download: bool = False
+        self.fast_download_connections: int = 4
+        self.fast_download_chunks: int = 4
         self.speed_watchdog_min_kb: int = 200
         self.speed_watchdog_window: int = 30
         self.allowed_user_ids: yaml.comments.CommentedSeq = yaml.comments.CommentedSeq(
@@ -605,6 +608,13 @@ class Application:
             _config, "start_timeout", self.start_timeout, int
         )
         self.speed_watchdog = get_config(_config, "speed_watchdog", False, bool)
+        self.fast_download = get_config(_config, "fast_download", False, bool)
+        self.fast_download_connections = get_config(
+            _config, "fast_download_connections", 4, int
+        )
+        self.fast_download_chunks = get_config(
+            _config, "fast_download_chunks", 4, int
+        )
         self.speed_watchdog_min_kb = get_config(
             _config, "speed_watchdog_min_kb", 200, int
         )

@@ -38,6 +38,7 @@ from module.app import (
     UploadStatus,
 )
 from module.download_stat import file_download_speed, get_download_result
+from module.fast_download import FastDownloadMixin
 from module.language import Language, _t
 from module.send_media_group_v2 import cache_media, send_media_group_v2
 from utils.format import (
@@ -1437,7 +1438,7 @@ class HookSession(pyrogram.session.Session):
 
 
 # pylint: disable=all
-class HookClient(pyrogram.Client):
+class HookClient(FastDownloadMixin, pyrogram.Client):
     """Hook Client"""
 
     # pylint: disable=R0901
