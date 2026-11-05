@@ -665,6 +665,48 @@ class MediaDownloaderTestCase(unittest.TestCase):
     @mock.patch(
         "media_downloader._check_download_finish", new=mock_check_download_finish
     )
+    def test_download_media_counts_the_transfer_as_in_flight(
+        self, mock_logger, patch_sleep
+    ):
+        """The watchdog must see a transfer that has not produced a byte yet."""
+        from module import download_stat
+
+        reset_download_cache()
+        rest_app(MOCK_CONF)
+        download_stat.reset_download_stat()
+        observed = []
+
+        class ObservingClient(MockClient):
+            async def stream_media(self, *args, **kwargs):
+                observed.append(download_stat.has_active_download())
+                async for chunk in super().stream_media(*args, **kwargs):
+                    yield chunk
+
+        message = MockMessage(
+            id=5,
+            media=True,
+            video=MockVideo(
+                file_name="sample_video.mp4",
+                mime_type="video/mp4",
+            ),
+        )
+        self.loop.run_until_complete(
+            async_download_media(
+                ObservingClient(), message, ["video", "photo"], {"video": ["mp4"]}, -123
+            )
+        )
+        self.assertEqual(observed, [True])
+        self.assertFalse(download_stat.has_active_download())
+
+    @mock.patch("media_downloader.asyncio.sleep", return_value=None)
+    @mock.patch("media_downloader.logger")
+    @mock.patch("media_downloader._is_exist", new=is_exist)
+    @mock.patch(
+        "media_downloader._move_to_download_path", new=mock_move_to_download_path
+    )
+    @mock.patch(
+        "media_downloader._check_download_finish", new=mock_check_download_finish
+    )
     def test_download_media(self, mock_logger, patch_sleep):
         reset_download_cache()
         rest_app(MOCK_CONF)

@@ -13,7 +13,11 @@ from rich.logging import RichHandler
 
 from module.app import Application, ChatDownloadConfig, DownloadStatus, TaskNode
 from module.bot import start_download_bot, stop_download_bot
-from module.download_stat import reset_download_stat, update_download_status
+from module.download_stat import (
+    reset_download_stat,
+    transfer_in_flight,
+    update_download_status,
+)
 from module.get_chat_history_v2 import get_chat_history_v2
 from module.language import _t
 from module.media_index import MediaIndex, MediaInfo
@@ -725,20 +729,24 @@ async def download_media(
     try:
         for retry in range(3):
             try:
-                temp_download_path = await _stream_to_temp_file(
-                    client,
-                    message,
-                    temp_file_name,
-                    media_size,
-                    getattr(_media, "file_unique_id", None),
-                    progress_args=(
-                        message_id,
-                        ui_file_name,
-                        task_start_time,
-                        node,
+                # counted from before the first byte: a transfer that stalls
+                # during the handshake is exactly what the speed watchdog is
+                # there to catch
+                with transfer_in_flight():
+                    temp_download_path = await _stream_to_temp_file(
                         client,
-                    ),
-                )
+                        message,
+                        temp_file_name,
+                        media_size,
+                        getattr(_media, "file_unique_id", None),
+                        progress_args=(
+                            message_id,
+                            ui_file_name,
+                            task_start_time,
+                            node,
+                            client,
+                        ),
+                    )
 
                 if temp_download_path and isinstance(temp_download_path, str):
                     _check_download_finish(media_size, temp_download_path, ui_file_name)

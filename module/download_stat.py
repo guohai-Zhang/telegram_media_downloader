@@ -1,5 +1,6 @@
 """Download Stat"""
 import asyncio
+import contextlib
 import time
 from collections import deque
 from enum import Enum
@@ -21,6 +22,9 @@ _download_result: dict = {}
 _total_downloaded: int = 0
 # (time, cumulative bytes) over all files, newest last
 _total_samples: deque = deque()
+# transfers handed to pyrogram and not yet returned, including ones still
+# waiting for their first byte
+_in_flight: int = 0
 _download_state: DownloadState = DownloadState.Downloading
 
 # pyrogram reports progress once per 1MB chunk, so a slow file may report only
@@ -75,12 +79,32 @@ def get_downloaded_bytes() -> int:
 
 
 def has_active_download() -> bool:
-    """Whether any file of this run is still being received."""
-    return any(
-        item["down_byte"] < item["total_size"]
-        for messages in _download_result.values()
-        for item in messages.values()
-    )
+    """Whether any transfer is currently in pyrogram's hands.
+
+    Progress entries are not usable for this: they are only created once the
+    first chunk arrives, so a transfer stuck before its first byte would look
+    idle, and they are never removed, so a file that failed mid-way would look
+    active for the rest of the run.
+
+    A paused run is not active either: the progress callback blocks inside the
+    transfer, so it keeps the count up while no bytes arrive -- indistinguishable
+    from a stuck connection.
+    """
+    if _download_state is DownloadState.StopDownload:
+        return False
+    return _in_flight > 0
+
+
+@contextlib.contextmanager
+def transfer_in_flight():
+    """Count one transfer as in flight for the duration of the block."""
+    # pylint: disable = W0603
+    global _in_flight
+    _in_flight += 1
+    try:
+        yield
+    finally:
+        _in_flight -= 1
 
 
 def get_download_state() -> DownloadState:

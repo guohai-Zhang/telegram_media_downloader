@@ -44,3 +44,43 @@ class DownloadStatTestCase(unittest.TestCase):
     def test_finished_file_reports_zero(self):
         entry = {"down_byte": 5, "total_size": 5, "samples": download_stat.deque()}
         self.assertEqual(download_stat.file_download_speed(entry), 0)
+
+    def test_in_flight_transfer_counts_as_active(self):
+        download_stat.reset_download_stat()
+        self.assertFalse(download_stat.has_active_download())
+        with download_stat.transfer_in_flight():
+            self.assertTrue(download_stat.has_active_download())
+        self.assertFalse(download_stat.has_active_download())
+
+    def test_in_flight_transfer_decrements_on_exception(self):
+        download_stat.reset_download_stat()
+        with self.assertRaises(ValueError):
+            with download_stat.transfer_in_flight():
+                raise ValueError("boom")
+        self.assertFalse(download_stat.has_active_download())
+
+    def test_stale_incomplete_progress_is_not_active(self):
+        """A file that failed mid-way leaves down_byte < total_size forever.
+
+        It must not keep the watchdog reconnecting on an otherwise idle run.
+        """
+        download_stat.reset_download_stat()
+        download_stat.get_download_result()[-1] = {
+            1: {"down_byte": 5, "total_size": 10}
+        }
+        self.assertFalse(download_stat.has_active_download())
+
+    def test_paused_run_is_not_active(self):
+        """Pausing stalls the progress callback inside the transfer.
+
+        The transfer is still in flight and no bytes arrive, which looks
+        exactly like a stuck connection, so the watchdog would reconnect over
+        and over while the user has downloads paused on purpose.
+        """
+        download_stat.reset_download_stat()
+        self.addCleanup(download_stat.reset_download_stat)
+        with download_stat.transfer_in_flight():
+            download_stat.set_download_state(DownloadState.StopDownload)
+            self.assertFalse(download_stat.has_active_download())
+            download_stat.set_download_state(DownloadState.Downloading)
+            self.assertTrue(download_stat.has_active_download())

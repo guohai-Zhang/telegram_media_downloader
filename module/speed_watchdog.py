@@ -1,9 +1,17 @@
 """Reconnect media sessions when downloads slow down.
 
-pyrogram keeps a few long-lived connections per DC for file transfers. Behind
-a proxy such a connection can get throttled or stuck on a degraded node while
-a fresh one would be fast again, so when the run's speed stays below
-app.speed_watchdog_min_kb for a whole window, the media sessions are restarted.
+pyrogram keeps one long-lived connection per DC for file transfers, shared by
+every concurrent download. Behind a proxy that connection can get throttled or
+stuck on a degraded node while a fresh one would be fast again, so when the
+run's speed stays below app.speed_watchdog_min_kb for a whole window, the media
+sessions are restarted.
+
+Reconnecting cannot help when the link itself is slow, and the watchdog cannot
+tell the two apart, so repeated reconnects back off: each one that fails to
+improve the speed doubles the window, up to MAX_BACKOFF_FACTOR times the
+configured one. Without that, a merely slow link would be reconnected every
+window forever, and each reconnect resets TCP slow start -- the watchdog would
+become the reason downloads are slow.
 """
 import asyncio
 
@@ -12,6 +20,26 @@ from loguru import logger
 
 from module.app import Application
 from module.download_stat import get_downloaded_bytes, has_active_download
+
+# a reconnect counts as having helped when it lifts the speed by this much.
+# An absolute target (back above min_speed) would never be reached on a link
+# that is simply slow, so every reconnect there would look like a failure.
+IMPROVED_RATIO = 1.5
+# the slowest the watchdog ever samples, as a multiple of the configured window
+MAX_BACKOFF_FACTOR = 8
+
+
+def next_window(window: int, consecutive: int, improved: bool) -> int:
+    """How long to wait before the next sample.
+
+    Args:
+        window: the configured window in seconds.
+        consecutive: reconnects so far that did not improve the speed.
+        improved: whether the last reconnect improved the speed.
+    """
+    if improved:
+        return window
+    return min(window * 2**consecutive, window * MAX_BACKOFF_FACTOR)
 
 
 def should_reconnect(speed: float, min_speed: float, active: bool) -> bool:
@@ -46,20 +74,43 @@ async def speed_watchdog(client: pyrogram.Client, app: Application):
     window = max(app.speed_watchdog_window, 5)
     min_speed = app.speed_watchdog_min_kb * 1024
     last_bytes = get_downloaded_bytes()
+    sleep_for = window
+    # reconnects in a row that did not improve the speed
+    consecutive = 0
+    trigger_speed = 0.0
     while True:
-        await asyncio.sleep(window)
+        await asyncio.sleep(sleep_for)
         cur_bytes = get_downloaded_bytes()
-        speed = (cur_bytes - last_bytes) / window
+        speed = (cur_bytes - last_bytes) / sleep_for
         last_bytes = cur_bytes
+
+        # this window followed a reconnect: did it help? A stuck connection
+        # trades 0 B/s for 0 B/s, which the ratio alone would call an
+        # improvement, so the speed has to actually have risen.
+        improved = (
+            consecutive > 0
+            and speed > trigger_speed
+            and speed >= trigger_speed * IMPROVED_RATIO
+        )
+        if improved:
+            consecutive = 0
+
         if not should_reconnect(speed, min_speed, has_active_download()):
+            # the run is healthy again; sample at the configured rate
+            sleep_for = window
+            consecutive = 0
             continue
+
         logger.warning(
             f"download speed {speed / 1024:.0f} KB/s below "
-            f"{app.speed_watchdog_min_kb} KB/s for {window}s, reconnecting"
+            f"{app.speed_watchdog_min_kb} KB/s for {sleep_for}s, reconnecting"
         )
         try:
             await reconnect_media_sessions(client)
         except Exception as e:
             logger.exception("reconnect media sessions failed: {}", e)
+        sleep_for = next_window(window, consecutive, improved)
+        trigger_speed = speed
+        consecutive += 1
         # count the next window from after the reconnect
         last_bytes = get_downloaded_bytes()
