@@ -270,6 +270,11 @@ def validate_title(title: str) -> str:
 
     r_str = r"[/\\:*?\"<>|\n]"  # '/ \ : * ? " < > |'
     new_title = re.sub(r_str, "_", title)
+    # a title of nothing but dots ("." or "..") is a path, not a name: it
+    # would point the chat's folder at save_path itself or at its parent,
+    # and a channel owner can rename their channel to exactly that
+    if new_title.strip().strip(".") == "":
+        return "_" * max(1, len(new_title.strip()))
     return new_title
 
 

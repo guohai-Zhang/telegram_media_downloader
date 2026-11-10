@@ -347,8 +347,21 @@ class SavedBackup:
         anything still there is a remnant of a killed run. Left alone it
         would make download_media report "already downloaded" and return no
         path, and the message would never be uploaded.
+
+        `folder` comes from the channel's own title, which its owner can
+        change at any time, and validate_title does not strip dots: a
+        channel called ".." would otherwise aim this delete at the parent
+        of save_path. Nothing is removed unless it resolves to a direct
+        child of save_path.
         """
-        root = os.path.join(self.app.save_path, folder)
+        base = os.path.realpath(self.app.save_path)
+        root = os.path.realpath(os.path.join(base, folder))
+        if os.path.dirname(root) != base or root == base:
+            logger.warning(
+                f"backup: refusing to clear {root!r}, "
+                f"not a folder directly inside {base!r}"
+            )
+            return
         if os.path.isdir(root):
             shutil.rmtree(root, ignore_errors=True)
 
