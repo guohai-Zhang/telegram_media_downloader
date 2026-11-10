@@ -163,6 +163,10 @@ layui.use(['element', 'layer'], function () {
       text = (s.progress.total ? '下载完成，' : '') + '正在上传到收藏 · ' + ((s.uploads && s.uploads.speed) || '0.00 B/s');
     } else if (s.state === 'downloading') {
       text += ' · 已处理 ' + s.progress.done + ' / ' + s.progress.total + ' 条消息' + ' · 已下载 ' + s.progress.downloaded + ' 个文件';
+      // the run walks the history oldest first, so this is the month it is on
+      if (s.month && s.month.month) {
+        text += ' · 当前月份 ' + s.month.month + '（剩余 ' + s.month.remaining + ' 个视频）';
+      }
     }
     $('#gui_state').text(text);
     $('#gui_notice').text(s.error || s.notice || '').toggleClass('gui-error', !!s.error);

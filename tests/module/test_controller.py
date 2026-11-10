@@ -191,6 +191,9 @@ class FakeDownloader:
     def skip_status(self):
         return {"chats": [], "duplicate": 0, "oversize": 0}
 
+    def month_status(self):
+        return {"month": "", "remaining": 0}
+
     async def wait_until_finished(self):
         await self.finished.wait()
 

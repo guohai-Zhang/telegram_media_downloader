@@ -4,7 +4,7 @@ import logging
 import os
 import shutil
 import time
-from typing import List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import pyrogram
 from loguru import logger
@@ -62,6 +62,8 @@ _backup_task: Optional[asyncio.Task] = None
 _backup_only = False
 # videos this run skipped, per chat: {chat key: {"chat", "duplicate", ...}}
 _skip_stats: dict = {}
+# videos queued but not yet finished this run, per month: {"YYYY-MM": count}
+_month_pending: Dict[str, int] = {}
 
 logging.getLogger("pyrogram.session.session").addFilter(LogFilter())
 logging.getLogger("pyrogram.client").addFilter(LogFilter())
@@ -270,6 +272,28 @@ async def _get_media_meta(
     return truncate_filename(file_name), truncate_filename(temp_file_name), file_format
 
 
+def _video_month(message: pyrogram.types.Message) -> str:
+    """"YYYY-MM" of a video message, or "" for anything else.
+
+    History is walked oldest first, so months show up in order and the
+    lowest one still pending is the month the run is working through.
+    """
+    if not getattr(message, "video", None) or not message.date:
+        return ""
+    return message.date.strftime("%Y-%m")
+
+
+def month_status() -> dict:
+    """The month being downloaded and how many of its videos are still queued.
+
+    `remaining` only counts what has been queued so far: the chat history is
+    read while the download runs, so the number can grow before it falls.
+    """
+    for month in sorted(m for m, n in _month_pending.items() if n > 0):
+        return {"month": month, "remaining": _month_pending[month]}
+    return {"month": "", "remaining": 0}
+
+
 async def add_download_task(
     message: pyrogram.types.Message,
     node: TaskNode,
@@ -280,6 +304,9 @@ async def add_download_task(
     node.download_status[message.id] = DownloadStatus.Downloading
     await queue.put((message, node))
     node.total_task += 1
+    month = _video_month(message)
+    if month:
+        _month_pending[month] = _month_pending.get(month, 0) + 1
     return True
 
 
@@ -326,6 +353,10 @@ async def download_task(
         app.set_download_id(node, message.id, download_status)
 
     node.download_status[message.id] = download_status
+
+    month = _video_month(message)
+    if month and _month_pending.get(month):
+        _month_pending[month] -= 1
 
     file_size = os.path.getsize(file_name) if file_name else 0
 
@@ -857,6 +888,7 @@ async def start_download(client: pyrogram.Client):
     _backup_only = False
     reset_download_stat()
     _skip_stats.clear()
+    _month_pending.clear()
     queue = asyncio.Queue()
     app.is_running = True
     _set_transmissions(client)
