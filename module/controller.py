@@ -615,7 +615,6 @@ class Controller:
                     "start_month": str(item.get("start_month") or ""),
                     "max_file_size_mb": item.get("max_file_size_mb") or "",
                     "backup_to_saved": bool(item.get("backup_to_saved")),
-                    "backup_end_month": str(item.get("backup_end_month") or ""),
                 }
             )
         return result
@@ -697,17 +696,18 @@ class Controller:
             )
 
     def start_backup(self) -> None:
-        """Reload config and back up the chats with backup on, downloading nothing.
+        """Reload config and run the backup pipeline for the chats with backup on.
 
-        Runs in the DOWNLOADING state, so Stop and the busy UI work as for a
-        download run.
+        Each file is downloaded, uploaded to Saved Messages and deleted
+        locally, so the disk holds only the files in flight. Runs in the
+        DOWNLOADING state, so Stop and the busy UI work as for a download run.
         """
         with self._operation(State.READY):
             self._app.load_config()
             if not any(
                 c.backup_to_saved for c in self._app.chat_download_config.values()
             ):
-                raise GuiError("请先在「频道」里给要备份的频道勾选「备份」并填写截止年月")
+                raise GuiError("请先在「频道」里给要备份的频道勾选「备份」")
             self._run(self._downloader.start_backup(self._client))
             with self._state_lock:
                 self._notice = ""

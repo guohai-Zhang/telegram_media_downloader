@@ -315,10 +315,10 @@ class ChatDownloadConfig:
         # per-chat file size limit in MB (config: max_file_size_mb); None = the
         # global max_file_size_mb applies
         self.max_file_size_mb: Optional[int] = None
-        # back up downloaded months up to backup_end_month to Saved Messages
-        # (config: backup_to_saved, backup_end_month "YYYY-MM")
+        # stream this chat to Saved Messages instead of downloading it:
+        # one file at a time, deleted locally after upload (config:
+        # backup_to_saved). The only filter is max_file_size_mb.
         self.backup_to_saved: bool = False
-        self.backup_end_month: Optional[datetime] = None
         self.node: TaskNode = TaskNode(0)
 
 
@@ -678,13 +678,7 @@ class Application:
                         item.get("max_file_size_mb")
                     )
                     chat_config = self.chat_download_config[item["chat_id"]]
-                    chat_config.backup_end_month = parse_start_month(
-                        item.get("backup_end_month")
-                    )
-                    chat_config.backup_to_saved = (
-                        bool(item.get("backup_to_saved"))
-                        and chat_config.backup_end_month is not None
-                    )
+                    chat_config.backup_to_saved = bool(item.get("backup_to_saved"))
                     self.chat_download_config[
                         item["chat_id"]
                     ].upload_telegram_chat_id = item.get(

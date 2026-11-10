@@ -501,20 +501,11 @@ class DuplicateOptionsTestCase(unittest.TestCase):
         self.assertEqual(validate_backups(None), {})
         self.assertEqual(
             validate_backups(
-                {
-                    "@Chan": {"enabled": True, "end_month": " 2026-09 "},
-                    "1": {"enabled": False, "end_month": ""},
-                }
+                {"@Chan": {"enabled": True}, "1": {"enabled": False}}
             ),
-            {"chan": (True, "2026-09"), "1": (False, "")},
+            {"chan": True, "1": False},
         )
-        for bad in (
-            [],
-            {"1": "on"},
-            {"1": {"enabled": "yes", "end_month": "2026-09"}},
-            {"1": {"enabled": True, "end_month": ""}},
-            {"1": {"enabled": False, "end_month": "2026-13"}},
-        ):
+        for bad in ([], {"1": "on"}, {"1": {"enabled": "yes"}}):
             with self.subTest(bad=bad):
                 with self.assertRaises(GuiError):
                     validate_backups(bad)
@@ -524,20 +515,12 @@ class DuplicateOptionsTestCase(unittest.TestCase):
             {"chat_id": 1, "backup_to_saved": True, "backup_end_month": "2026-01"},
             {"chat_id": "chan"},
         ]
-        set_backups(
-            chats,
-            {"1": (False, ""), "-5": (True, "2026-09")},
-            {-5: "chan"},
-        )
+        set_backups(chats, {"1": False, "-5": True}, {-5: "chan"})
         self.assertEqual(
             chats,
             [
                 {"chat_id": 1},
-                {
-                    "chat_id": "chan",
-                    "backup_to_saved": True,
-                    "backup_end_month": "2026-09",
-                },
+                {"chat_id": "chan", "backup_to_saved": True},
             ],
         )
 

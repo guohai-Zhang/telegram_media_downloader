@@ -660,7 +660,6 @@ class ConfigAndDownloadTestCase(ControllerTestBase):
                     "start_month": "",
                     "max_file_size_mb": "",
                     "backup_to_saved": False,
-                    "backup_end_month": "",
                 }
             ],
         )
@@ -723,7 +722,6 @@ class ConfigAndDownloadTestCase(ControllerTestBase):
                     "start_month": "",
                     "max_file_size_mb": "",
                     "backup_to_saved": False,
-                    "backup_end_month": "",
                 }
             ],
         )
@@ -766,7 +764,7 @@ class ConfigAndDownloadTestCase(ControllerTestBase):
     def ready_with_backup(self):
         self.ready_with_chat()
         self.controller.save_chats(
-            [-1001], backups={"-1001": {"enabled": True, "end_month": "2026-09"}}
+            [-1001], backups={"-1001": {"enabled": True}}
         )
 
     def test_backup_runs_and_finishes(self):

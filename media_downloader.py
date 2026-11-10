@@ -17,7 +17,7 @@ from module.download_stat import reset_download_stat, update_download_status
 from module.get_chat_history_v2 import get_chat_history_v2
 from module.language import _t
 from module.media_index import MediaIndex, MediaInfo
-from module.saved_backup import STATE_FILE_NAME as BACKUP_STATE_FILE_NAME
+from module.backup_cursor import STATE_FILE_NAME as BACKUP_STATE_FILE_NAME
 from module.saved_backup import SavedBackup
 from module.speed_watchdog import speed_watchdog
 from module.pyrogram_extension import (
@@ -402,6 +402,12 @@ def _size_limit_mb(node: TaskNode) -> int:
     return app.max_file_size_mb
 
 
+def _is_backup_chat(chat_id) -> bool:
+    """True when this chat streams to Saved Messages instead of downloading."""
+    chat_config = app.chat_download_config.get(chat_id)
+    return bool(chat_config and chat_config.backup_to_saved)
+
+
 def _exceeds_size_limit(media_size: int, limit_mb: int) -> bool:
     """True when a max file size is set and the file is larger."""
     return bool(limit_mb) and (media_size or 0) > limit_mb * 1024 * 1024
@@ -575,8 +581,14 @@ async def download_media(
                 _count_skip(chat_key, message, _type, "oversize", media_size)
                 logger.info(
                     f"id={message.id} {ui_file_name} is larger than "
-                    f"max_file_size_mb={limit_mb}, skipped for now.\n"
+                    f"max_file_size_mb={limit_mb}, skipped.\n"
                 )
+                if _is_backup_chat(node.chat_id):
+                    # a backup chat skips it for good: re-checking it every
+                    # run would never make it smaller, and would keep the
+                    # "still to do" count from ever reaching zero
+                    _get_saved_backup().record_skip(node.chat_id, message.id)
+                    return DownloadStatus.SkipDownload, None
                 # not SkipDownload: it stays in ids_to_retry, so raising the
                 # limit later downloads it on the next run
                 return DownloadStatus.FailedDownload, None
@@ -604,6 +616,8 @@ async def download_media(
                 f"id={message.id} {ui_file_name} duplicates {duplicate}, "
                 "download skipped.\n"
             )
+            if _is_backup_chat(node.chat_id):
+                _get_saved_backup().record_skip(node.chat_id, message.id)
             return DownloadStatus.SkipDownload, None
         reserved = True
 
@@ -798,8 +812,16 @@ async def download_chat_task(
 
 
 async def download_all_chat(client: pyrogram.Client):
-    """Download All chat"""
+    """Download every chat that is not on the backup pipeline.
+
+    A chat with backup_to_saved on is driven by SavedBackup instead: it
+    downloads, uploads and deletes one file at a time, and owns its own
+    cursor. Letting the normal run touch it too would download every file
+    twice and leave two cursors fighting over the same chat entry.
+    """
     for key, value in app.chat_download_config.items():
+        if value.backup_to_saved:
+            continue
         value.node = TaskNode(chat_id=key)
         try:
             await download_chat_task(client, value, value.node)
@@ -810,8 +832,13 @@ async def download_all_chat(client: pyrogram.Client):
 
 
 def _all_chats_finished() -> bool:
-    """True once every configured chat has been iterated and all its tasks are done."""
+    """True once every downloading chat has been iterated and its tasks are done.
+
+    Backup chats are not counted: they do not use the queue at all.
+    """
     for value in app.chat_download_config.values():
+        if value.backup_to_saved:
+            continue
         if not value.need_check or value.total_task != value.finish_task:
             return False
     return True
@@ -829,8 +856,8 @@ async def run_until_all_task_finish():
 async def wait_until_finished():
     """Wait until the current run completes or is stopped (bot mode is ignored).
 
-    The run includes the backup to Saved Messages, which makes its last pass
-    once every chat has finished downloading.
+    The run includes the backup pipeline, which walks its chats once and
+    then stops; a download run is over when both are.
     """
     while app.is_running and (
         (not _backup_only and not _all_chats_finished())
@@ -846,18 +873,71 @@ def run_phase() -> str:
     return "download"
 
 
+async def _download_for_backup(
+    client: pyrogram.Client, chat_id, message: pyrogram.types.Message
+) -> Optional[str]:
+    """Stage one message's media on disk for the backup pipeline.
+
+    Returns the local path, or None when the message was skipped for good
+    or could not be downloaded. Reuses download_media so a backup chat
+    obeys the same media types, formats, size limit and duplicate rules as
+    a normal download.
+
+    chat_id is the key config uses for the chat, which can be a username;
+    message.chat.id would not find the config entry or its size limit.
+    """
+    chat_config = app.chat_download_config.get(chat_id)
+    if chat_config is None:
+        return None
+
+    if app.is_before_start(chat_config, getattr(message, "date", None)):
+        _get_saved_backup().record_skip(chat_id, message.id)
+        return None
+
+    status, file_name = await download_media(
+        client, message, app.media_types, app.file_formats, chat_config.node
+    )
+    if status is DownloadStatus.SuccessDownload and file_name:
+        return file_name
+    if status is DownloadStatus.SkipDownload:
+        # text-only messages, media types this run does not want, formats
+        # that are filtered out. None of them will ever become downloadable,
+        # and an id that is neither backed up nor skipped would park the
+        # watermark in front of it on every future run.
+        _get_saved_backup().record_skip(chat_id, message.id)
+    return None
+
+
+def _clear_staged_files():
+    """Drop whatever a killed run left behind before staging anything new.
+
+    A half-downloaded or half-uploaded file is never resumed, so the
+    remnants are only taking up the disk this pipeline exists to keep free.
+    """
+    for root in (app.temp_save_path,):
+        if not root or not os.path.isdir(root):
+            continue
+        try:
+            shutil.rmtree(root, ignore_errors=True)
+            os.makedirs(root, exist_ok=True)
+        except OSError as e:
+            logger.warning(f"could not clear {root}: {e}")
+
+
 def _get_saved_backup() -> SavedBackup:
     """The Saved Messages backup, its state kept next to data.yaml."""
     global _saved_backup  # pylint: disable = W0603
     if _saved_backup is None:
         _saved_backup = SavedBackup(
-            app, os.path.join(os.path.abspath("."), BACKUP_STATE_FILE_NAME)
+            app,
+            os.path.join(os.path.abspath("."), BACKUP_STATE_FILE_NAME),
+            _download_for_backup,
         )
     return _saved_backup
 
 
 def backup_status() -> dict:
-    """Synced months and current progress of every chat backed up."""
+    """How far each backed-up chat has got, for the GUI."""
     return _get_saved_backup().status()
 
 
@@ -898,9 +978,10 @@ async def start_download(client: pyrogram.Client):
         _run_tasks.append(asyncio.ensure_future(worker(client)))
     if app.speed_watchdog:
         _run_tasks.append(asyncio.ensure_future(speed_watchdog(client, app)))
-    _backup_task = asyncio.ensure_future(
-        _get_saved_backup().run(client, _all_chats_finished)
-    )
+    for key, value in app.chat_download_config.items():
+        if value.backup_to_saved:
+            value.node = TaskNode(chat_id=key)
+    _backup_task = asyncio.ensure_future(_get_saved_backup().run(client))
     _run_tasks.append(_backup_task)
 
 
@@ -914,8 +995,12 @@ async def start_backup(client: pyrogram.Client):
     app.is_running = True
     _backup_only = True
     _set_transmissions(client)
+    _clear_staged_files()
+    for key, value in app.chat_download_config.items():
+        if value.backup_to_saved:
+            value.node = TaskNode(chat_id=key)
     _run_tasks.clear()
-    _backup_task = asyncio.ensure_future(_get_saved_backup().run(client, lambda: True))
+    _backup_task = asyncio.ensure_future(_get_saved_backup().run(client))
     _run_tasks.append(_backup_task)
 
 
