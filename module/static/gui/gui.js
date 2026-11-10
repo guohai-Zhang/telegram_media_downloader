@@ -211,7 +211,11 @@ layui.use(['element', 'layer'], function () {
       var b = backup[this.getAttribute('data-backup-key')];
       var text = '';
       if (b) {
-        text = '已备份 ' + (b.done || 0) + ' 个文件';
+        text = b.total ? ('共 ' + b.total + ' 个视频') : '视频总数未知';
+        text += ' · 已备份 ' + (b.done || 0) + ' 个文件';
+        if (b.total) {
+          text += '（' + Math.min(100, Math.round((b.done || 0) / b.total * 100)) + '%）';
+        }
         if (b.skipped) { text += ' · 跳过 ' + b.skipped + ' 个（超出大小上限或重复）'; }
         if (b.cursor) { text += ' · 进度到消息 ' + b.cursor; }
         if (b.current) { text += ' · ' + b.current; }

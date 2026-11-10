@@ -123,6 +123,29 @@ async def backed_up_ids(client: pyrogram.Client, chat_id, folder: str) -> Set[in
     return found
 
 
+async def video_count(client: pyrogram.Client, chat_id) -> int:
+    """How many videos the chat holds, asked of Telegram directly.
+
+    One call, no history walk. Returns 0 when the client or the server
+    cannot answer, which the GUI shows as "总数未知" rather than a wrong
+    number.
+    """
+    counter = getattr(client, "search_messages_count", None)
+    if counter is None:
+        return 0
+    try:
+        return int(
+            await _retry_flood_wait(
+                lambda: counter(chat_id, filter=pyrogram.enums.MessagesFilter.VIDEO),
+                f"count videos in {chat_id}",
+            )
+            or 0
+        )
+    except Exception as e:
+        logger.warning(f"backup: could not count videos in {chat_id}: {e}")
+        return 0
+
+
 async def _send_local(
     client: pyrogram.Client,
     path: str,
@@ -310,6 +333,8 @@ class SavedBackup:
         self.uploads = UploadTracker()
         # chat key -> what is happening right now, for the GUI
         self.current: Dict[str, str] = {}
+        # chat key -> how many videos the chat holds, 0 when unknown
+        self.totals: Dict[str, int] = {}
         # download_one(client, chat_id, message) -> local path, or None
         # when the message was skipped or could not be downloaded. chat_id
         # is the key config uses, which may be a username, not message.chat.id
@@ -372,6 +397,7 @@ class SavedBackup:
 
         key = str(chat_id)
         folder = await self._folder(client, chat_id)
+        self.totals[key] = await video_count(client, chat_id)
         self._clear_staging(folder)
         done = await self._done_set(client, chat_id, folder)
         cursor = self.progress.cursor(key)
@@ -390,7 +416,9 @@ class SavedBackup:
                     # failed; either way download_one has recorded which
                     return
                 month_dir = os.path.basename(os.path.dirname(file_path))
-                self.current[key] = f"正在上传 {os.path.basename(file_path)}"
+                self.current[key] = (
+                    f"正在上传 {month_dir}/{os.path.basename(file_path)}"
+                )
                 report = self.uploads.start(file_path, folder, month_dir)
                 try:
                     ok = await backup_one(
@@ -484,6 +512,7 @@ class SavedBackup:
             key = str(chat_id)
             counts = self.progress.counts(key)
             counts["current"] = self.current.get(key, "")
+            counts["total"] = self.totals.get(key, 0)
             result[key] = counts
         return result
 
