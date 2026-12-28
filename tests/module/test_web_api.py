@@ -211,7 +211,7 @@ class WebApiTestCase(unittest.TestCase):
                 "start_months": {"1": "2024-06"},
                 "skip_duplicate_media": False,
                 "duplicate_min_size_mb": 5,
-                "backups": {"1": {"enabled": True, "end_month": "2026-09"}},
+                "backups": {"1": {"enabled": True}},
             },
             headers=h,
         )
@@ -239,7 +239,7 @@ class WebApiTestCase(unittest.TestCase):
                     {"1": "2024-06"},
                     False,
                     5,
-                    {"1": {"enabled": True, "end_month": "2026-09"}},
+                    {"1": {"enabled": True}},
                 ),
                 ("start_download",),
                 ("start_backup",),

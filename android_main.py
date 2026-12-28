@@ -127,6 +127,11 @@ def enable_media_scan(context: Any) -> None:
         media_downloader.app.on_file_saved = platform_paths.MediaScanner(
             lambda path: bridge.scanFile(context, path)
         )
+        import module.saved_backup as saved_backup
+
+        # backup chats delete each file after uploading it; rescanning the
+        # vanished path removes its gallery entry
+        saved_backup.on_file_removed = lambda path: bridge.scanFile(context, path)
         logger.info("media scan hook enabled")
     except Exception as e:  # pylint: disable = broad-except
         logger.warning(f"media scan hook not enabled: {e}")

@@ -85,15 +85,15 @@ layui.use(['element', 'layer'], function () {
         checkedById[String(match.id)] = true;
         monthById[String(match.id)] = c.start_month || '';
         sizeById[String(match.id)] = c.max_file_size_mb || '';
-        backupById[String(match.id)] = { on: !!c.backup_to_saved, end: c.backup_end_month || '', configKey: c.chat_id };
+        backupById[String(match.id)] = { on: !!c.backup_to_saved, configKey: c.chat_id };
       } else {
-        extra.push({ key: c.chat_id, configKey: c.chat_id, title: c.title, type: '', username: '', checked: true, startMonth: c.start_month || '', maxSize: c.max_file_size_mb || '', backup: !!c.backup_to_saved, backupEnd: c.backup_end_month || '' });
+        extra.push({ key: c.chat_id, configKey: c.chat_id, title: c.title, type: '', username: '', checked: true, startMonth: c.start_month || '', maxSize: c.max_file_size_mb || '', backup: !!c.backup_to_saved });
       }
     });
     return extra.concat(dialogs.map(function (d) {
       var b = backupById[String(d.id)] || {};
       // configKey: how config.yaml names the chat, which keys the backup status
-      return { key: d.id, configKey: b.configKey, title: d.title, type: d.type, username: d.username, checked: !!checkedById[String(d.id)], startMonth: monthById[String(d.id)] || '', maxSize: sizeById[String(d.id)] || '', backup: !!b.on, backupEnd: b.end || '' };
+      return { key: d.id, configKey: b.configKey, title: d.title, type: d.type, username: d.username, checked: !!checkedById[String(d.id)], startMonth: monthById[String(d.id)] || '', maxSize: sizeById[String(d.id)] || '', backup: !!b.on };
     }));
   }
 
@@ -163,6 +163,10 @@ layui.use(['element', 'layer'], function () {
       text = (s.progress.total ? '下载完成，' : '') + '正在上传到收藏 · ' + ((s.uploads && s.uploads.speed) || '0.00 B/s');
     } else if (s.state === 'downloading') {
       text += ' · 已处理 ' + s.progress.done + ' / ' + s.progress.total + ' 条消息' + ' · 已下载 ' + s.progress.downloaded + ' 个文件';
+      // the run walks the history oldest first, so this is the month it is on
+      if (s.month && s.month.month) {
+        text += ' · 当前月份 ' + s.month.month + '（剩余 ' + s.month.remaining + ' 个视频）';
+      }
     }
     $('#gui_state').text(text);
     $('#gui_notice').text(s.error || s.notice || '').toggleClass('gui-error', !!s.error);
@@ -200,18 +204,21 @@ layui.use(['element', 'layer'], function () {
     $('#account_me').text(s.me ? s.me.name + (s.me.username ? ' (@' + s.me.username + ')' : '') : '');
   }
 
-  // under each backed-up chat: which months are in Saved Messages, and what
-  // is being sent right now
+  // under each backed-up chat: how far the pipeline has got
   function renderBackup(backup) {
     backup = backup || {};
     $('#chat_list .gui-backup-state').each(function () {
       var b = backup[this.getAttribute('data-backup-key')];
       var text = '';
       if (b) {
-        text = b.synced.length ? '已同步到收藏：' + b.synced.join('、') : '还没有同步完成的月份';
-        if (b.current) {
-          text += ' · 正在同步 ' + b.current;
+        text = b.total ? ('共 ' + b.total + ' 个视频') : '视频总数未知';
+        text += ' · 已备份 ' + (b.done || 0) + ' 个文件';
+        if (b.total) {
+          text += '（' + Math.min(100, Math.round((b.done || 0) / b.total * 100)) + '%）';
         }
+        if (b.skipped) { text += ' · 跳过 ' + b.skipped + ' 个（超出大小上限或重复）'; }
+        if (b.cursor) { text += ' · 进度到消息 ' + b.cursor; }
+        if (b.current) { text += ' · ' + b.current; }
       }
       $(this).text(text).toggle(!!text);
     });
@@ -401,9 +408,7 @@ layui.use(['element', 'layer'], function () {
         'placeholder="起始年月 如 2024-06" value="' + esc(row.startMonth || '') + '">' +
         '<input class="layui-input gui-size" type="number" min="0" data-size-index="' + index + '" ' +
         'placeholder="大小上限 MB" title="单个文件最大（MB），留空不限" value="' + esc(String(row.maxSize || '')) + '">' +
-        '<span class="gui-backup"><input type="checkbox" data-backup-index="' + index + '"' + (row.backup ? ' checked' : '') + '> 备份</span>' +
-        '<input class="layui-input gui-backup-month" data-backup-end-index="' + index + '" maxlength="7" ' +
-        'placeholder="截止年月 如 2026-09" title="这个月及更早的月份，从最旧的开始传到收藏夹" value="' + esc(row.backupEnd || '') + '">' +
+        '<span class="gui-backup" title="逐个下载、传到收藏夹、删除本地；大小上限决定哪些文件跳过"><input type="checkbox" data-backup-index="' + index + '"' + (row.backup ? ' checked' : '') + '> 备份</span>' +
         '</label>' +
         '<div class="gui-tip gui-backup-state" data-backup-key="' + esc(String(row.configKey === undefined ? row.key : row.configKey)) + '"></div>';
     }).join('');
@@ -476,9 +481,6 @@ layui.use(['element', 'layer'], function () {
   $('#chat_list').on('change', 'input[data-backup-index]', function () {
     chatRows[Number(this.getAttribute('data-backup-index'))].backup = this.checked;
   });
-  $('#chat_list').on('input change', 'input.gui-backup-month', function () {
-    chatRows[Number(this.getAttribute('data-backup-end-index'))].backupEnd = $.trim(this.value);
-  });
   $('#btn_refresh_dialogs').on('click', function () {
     loadChats(true);
   });
@@ -516,7 +518,7 @@ layui.use(['element', 'layer'], function () {
       if (r.checked) {
         months[String(r.key)] = r.startMonth || '';
         sizes[String(r.key)] = r.maxSize || '';
-        backups[String(r.key)] = { enabled: !!r.backup, end_month: r.backupEnd || '' };
+        backups[String(r.key)] = { enabled: !!r.backup };
       }
     });
     var payload = {

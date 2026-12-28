@@ -247,29 +247,23 @@ def validate_start_months(raw: Any) -> Dict[str, str]:
     return result
 
 
-def validate_backups(raw: Any) -> Dict[str, Tuple[bool, str]]:
-    """Parse {chat_id: {"enabled": bool, "end_month": "YYYY-MM"}} from the chats page.
+def validate_backups(raw: Any) -> Dict[str, bool]:
+    """Parse {chat_id: {"enabled": bool}} from the chats page.
 
-    A chat backed up needs its cut-off month: only finished months should be
-    sent, and the channel decides which month is still being filled.
+    A backed-up chat is streamed whole, oldest message first; the only
+    filter is its max_file_size_mb, so nothing else needs validating here.
     """
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise GuiError("备份设置格式不正确")
-    result: Dict[str, Tuple[bool, str]] = {}
+    result: Dict[str, bool] = {}
     for key, value in raw.items():
         if not isinstance(value, dict) or not isinstance(
             value.get("enabled", False), bool
         ):
             raise GuiError("备份设置格式不正确")
-        enabled = value.get("enabled", False)
-        month = str(value.get("end_month") or "").strip()
-        if month and not _START_MONTH.match(month):
-            raise GuiError(f"截止年月格式应为 YYYY-MM，例如 2026-09（收到 {month}）")
-        if enabled and not month:
-            raise GuiError("打开备份的频道请填写截止年月")
-        result[_norm(key)] = (enabled, month)
+        result[_norm(key)] = value.get("enabled", False)
     return result
 
 
@@ -304,15 +298,15 @@ def set_start_months(
 
 
 def set_backups(
-    chats: List[Any], backups: Dict[str, Tuple[bool, str]], usernames: Dict[Any, str]
+    chats: List[Any], backups: Dict[str, bool], usernames: Dict[Any, str]
 ) -> None:
-    """Write each chat's backup_to_saved / backup_end_month (from validate_backups)."""
-    _set_chat_field(
-        chats, "backup_to_saved", {k: v[0] for k, v in backups.items()}, usernames
-    )
-    _set_chat_field(
-        chats, "backup_end_month", {k: v[1] for k, v in backups.items()}, usernames
-    )
+    """Write each chat's backup_to_saved (from validate_backups).
+
+    Also clears any backup_end_month left over from the month-based backup
+    this replaced, so an old config file cleans itself up on first save.
+    """
+    _set_chat_field(chats, "backup_to_saved", backups, usernames)
+    _set_chat_field(chats, "backup_end_month", {k: "" for k in backups}, usernames)
 
 
 def set_max_file_sizes(

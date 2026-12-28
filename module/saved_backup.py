@@ -1,35 +1,38 @@
-"""Back up downloaded month folders to Telegram Saved Messages.
+"""Stream a chat's media to Telegram Saved Messages, one file at a time.
+
+For a chat with ``backup_to_saved`` on, the run is a pipeline:
+
+    download one file -> upload it to Saved Messages -> delete it locally
+
+so the disk never holds more than ``max_backup_task`` files at once,
+whatever the size of the channel. Local storage is a staging area, not an
+archive.
 
 Saved Messages has no folders, so each file is sent with a caption whose
-first line is its local path, ``<chat folder>/<month folder>/<file name>``,
-followed by ``#<chat folder> #<month folder>`` so a tag search lists a
-chat or a month.
+first line is its would-be local path, ``<chat folder>/<month>/<file>``,
+followed by ``#<chat folder> #<month> #c<chat id>``. The first two tags
+are for a human browsing their Saved Messages; the id tag is what this
+code searches on, because a channel can be renamed at any time and the
+folder name goes with it.
 
-A month counts as synced once every file in it is found in Saved Messages.
-Its fingerprint (file names and sizes) is remembered; when the local folder
-changes, Saved Messages is searched again and only missing files are sent.
-Local files are never deleted here.
+That caption is also the backup's only index. Progress is rebuilt from it
+(`backed_up_ids`), so uninstalling, upgrading or moving to another machine
+costs a search, not the progress.
 """
 import asyncio
-import hashlib
-import json
 import os
 import re
+import shutil
 import time
-from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import pyrogram
 from loguru import logger
 
+from module.backup_cursor import BackupProgress, watermark
 from utils.format import format_byte, validate_title
 
 SAVED_MESSAGES = "me"
-STATE_FILE_NAME = "saved_backup.json"
-# pause between passes while the download run is still adding files
-PASS_INTERVAL = 30
-# messages Telegram returns per get_messages call
-FETCH_BATCH = 200
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".webm"}
 
 
@@ -38,156 +41,45 @@ def hashtag(text: str) -> str:
     return "#" + (re.sub(r"\W+", "_", text).strip("_") or "_")
 
 
-def caption_for(folder: str, month_dir: str, name: str) -> str:
-    """Caption of a backed-up file: its path, then the chat and month tags."""
-    return f"{folder}/{month_dir}/{name}\n{hashtag(folder)} {hashtag(month_dir)}"
+def chat_tag(chat_id) -> str:
+    """The tag a chat's backups are found by: ``#c`` plus the bare id.
 
-
-def month_dirs(
-    chat_root: str, date_format: str, end_month: datetime
-) -> List[Tuple[str, str]]:
-    """(month folder name, path) up to and including end_month, oldest first.
-
-    Folders whose name does not parse with date_format are ignored.
+    The minus sign of a channel id would end the hashtag, so it is dropped.
+    Ids are unique without it.
     """
-    if not os.path.isdir(chat_root):
-        return []
-    found = []
-    for name in os.listdir(chat_root):
-        path = os.path.join(chat_root, name)
-        if not os.path.isdir(path):
-            continue
-        try:
-            month = datetime.strptime(name, date_format)
-        except ValueError:
-            continue
-        if (month.year, month.month) <= (end_month.year, end_month.month):
-            found.append((month, name, path))
-    found.sort()
-    return [(name, path) for _, name, path in found]
+    try:
+        return f"#c{abs(int(chat_id))}"
+    except (TypeError, ValueError):
+        return hashtag(f"c{chat_id}")
 
 
-def _sort_key(name: str) -> Tuple[int, str]:
-    """Downloaded files start with the message id: order by it, then by name."""
-    match = re.match(r"\d+", name)
-    return (int(match.group()) if match else -1, name)
+def caption_for(folder: str, month_dir: str, name: str, chat_id) -> str:
+    """Caption of a backed-up file: its path, then the tags it is found by."""
+    return (
+        f"{folder}/{month_dir}/{name}\n"
+        f"{hashtag(folder)} {hashtag(month_dir)} {chat_tag(chat_id)}"
+    )
 
 
-def month_files(path: str) -> List[str]:
-    """Files directly in a month folder, oldest message first."""
-    names = [
-        n
-        for n in os.listdir(path)
-        if not n.startswith(".") and os.path.isfile(os.path.join(path, n))
-    ]
-    return sorted(names, key=_sort_key)
+def parse_caption(caption: Optional[str]) -> Optional[Tuple[str, str, str]]:
+    """``(folder, month, name)`` from a caption, or None if it is not ours.
 
-
-def fingerprint(path: str, names: List[str]) -> str:
-    """Changes whenever a file is added, removed or resized."""
-    digest = hashlib.sha1()
-    for name in sorted(names):
-        size = os.path.getsize(os.path.join(path, name))
-        digest.update(f"{name}\0{size}\n".encode())
-    return digest.hexdigest()
-
-
-class BackupState:
-    """What has been backed up, kept as JSON.
-
-    ``months``: {chat key: {month folder: fingerprint}} of synced months.
-    ``sent``: {chat key: {month folder: [file names]}} sent so far. Telegram's
-    search can lag behind a fresh upload, so a month retried right after a
-    failure checks this too instead of trusting the search alone.
-
-    Deleting a synced month folder locally leaves both untouched: the month
-    still shows as synced and is simply no longer scanned.
+    Saved Messages holds whatever the user put there, and captions can be
+    edited by hand, so anything that does not look like our three-part path
+    is simply not a backup.
     """
-
-    def __init__(self, path: str):
-        self.path = path
-        self.months: Dict[str, Dict[str, str]] = {}
-        self.sent: Dict[str, Dict[str, List[str]]] = {}
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                self.months = data.get("months") or {}
-                self.sent = data.get("sent") or {}
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError) as e:
-            logger.warning(f"ignoring unreadable {path}: {e}")
-
-    def _save(self):
-        tmp = f"{self.path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(
-                {"months": self.months, "sent": self.sent},
-                f,
-                ensure_ascii=False,
-                indent=1,
-            )
-        os.replace(tmp, self.path)
-
-    def get(self, chat_key: str, month_dir: str) -> Optional[str]:
-        """The fingerprint the month had when it was last synced."""
-        return self.months.get(chat_key, {}).get(month_dir)
-
-    def set(self, chat_key: str, month_dir: str, value: str):
-        """Mark the month synced with this fingerprint and save."""
-        self.months.setdefault(chat_key, {})[month_dir] = value
-        self._save()
-
-    def sent_names(self, chat_key: str, month_dir: str) -> Set[str]:
-        """Files of the month this backup has sent."""
-        return set(self.sent.get(chat_key, {}).get(month_dir, []))
-
-    def add_sent(self, chat_key: str, month_dir: str, name: str):
-        """Record one sent file right away, so a crash cannot make it resend."""
-        names = self.sent.setdefault(chat_key, {}).setdefault(month_dir, [])
-        if name not in names:
-            names.append(name)
-        self._save()
-
-    def synced(self, chat_key: str) -> List[str]:
-        """Synced month folders, oldest first."""
-        return sorted(self.months.get(chat_key, {}))
-
-
-async def remote_names(
-    client: pyrogram.Client, folder: str, month_dir: str
-) -> Set[str]:
-    """File names of the month already in Saved Messages, read from captions."""
-    prefix = f"{folder}/{month_dir}/"
-    names = set()
-    async for message in client.search_messages(  # type: ignore
-        SAVED_MESSAGES, query=hashtag(month_dir)
-    ):
-        first_line = (message.caption or "").split("\n", 1)[0]
-        if first_line.startswith(prefix):
-            names.add(first_line[len(prefix) :])
-    return names
+    if not caption:
+        return None
+    parts = caption.split("\n", 1)[0].split("/")
+    if len(parts) != 3 or not all(p.strip() for p in parts):
+        return None
+    return parts[0], parts[1], parts[2]
 
 
 def message_id_of(name: str) -> Optional[int]:
     """The message id a downloaded file name starts with, e.g. '123 - a.mp4'."""
     match = re.match(r"(\d+)", name)
     return int(match.group(1)) if match else None
-
-
-async def source_messages(
-    client: pyrogram.Client, chat_id, names: List[str]
-) -> Dict[int, pyrogram.types.Message]:
-    """The messages these files came from, by id: only for video details."""
-    ids = sorted({i for i in map(message_id_of, names) if i is not None})
-    found: Dict[int, pyrogram.types.Message] = {}
-    for start in range(0, len(ids), FETCH_BATCH):
-        batch = await client.get_messages(chat_id, ids[start : start + FETCH_BATCH])
-        for message in batch if isinstance(batch, list) else [batch]:
-            if message and not getattr(message, "empty", False) and message.media:
-                found[message.id] = message
-    return found
 
 
 async def _retry_flood_wait(send: Callable[[], Any], what: str):
@@ -198,6 +90,60 @@ async def _retry_flood_wait(send: Callable[[], Any], what: str):
         except pyrogram.errors.FloodWait as wait_err:
             logger.warning(f"backup {what}: FloodWait {wait_err.value}s")
             await asyncio.sleep(wait_err.value + 1)
+
+
+async def backed_up_ids(client: pyrogram.Client, chat_id, folder: str) -> Set[int]:
+    """Source message ids already in Saved Messages for this chat.
+
+    This is the authoritative progress. It must be complete or not used at
+    all: a half-read result would look like lost progress and re-upload the
+    tail of the channel, so FloodWait is waited out rather than caught and
+    turned into an early return.
+    """
+    found: Set[int] = set()
+    tag = chat_tag(chat_id)
+
+    async def scan():
+        async for message in client.search_messages(  # type: ignore
+            SAVED_MESSAGES, query=tag
+        ):
+            parsed = parse_caption(getattr(message, "caption", None))
+            if not parsed:
+                continue
+            caption_folder, _month, name = parsed
+            # the same id tag should only ever carry this chat's folder;
+            # anything else is a hand-made message that happens to match
+            if folder and caption_folder != folder:
+                continue
+            message_id = message_id_of(name)
+            if message_id is not None:
+                found.add(message_id)
+
+    await _retry_flood_wait(scan, f"scan {tag}")
+    return found
+
+
+async def video_count(client: pyrogram.Client, chat_id) -> int:
+    """How many videos the chat holds, asked of Telegram directly.
+
+    One call, no history walk. Returns 0 when the client or the server
+    cannot answer, which the GUI shows as "总数未知" rather than a wrong
+    number.
+    """
+    counter = getattr(client, "search_messages_count", None)
+    if counter is None:
+        return 0
+    try:
+        return int(
+            await _retry_flood_wait(
+                lambda: counter(chat_id, filter=pyrogram.enums.MessagesFilter.VIDEO),
+                f"count videos in {chat_id}",
+            )
+            or 0
+        )
+    except Exception as e:
+        logger.warning(f"backup: could not count videos in {chat_id}: {e}")
+        return 0
 
 
 async def _send_local(
@@ -264,6 +210,74 @@ async def upload(
     )
 
 
+# Called with the path of each staged file once it is deleted, so a platform
+# media library can drop its record of it. Android registers every finished
+# download with the gallery; without this, uploaded-then-deleted backup files
+# would linger there as broken entries. None on the desktop.
+on_file_removed: Optional[Callable[[str], None]] = None
+
+
+def _discard(path: str):
+    """Delete a staged file, and its month folder once that empties.
+
+    Never fatal: a file we cannot delete has still been backed up, and
+    refusing to move on would re-upload it forever.
+    """
+    try:
+        os.remove(path)
+    except OSError as e:
+        logger.warning(f"backup: could not delete {path}: {e}")
+        return
+    if on_file_removed is not None:
+        try:
+            on_file_removed(path)
+        except Exception as e:  # pylint: disable = W0703
+            logger.warning(f"backup: on_file_removed hook failed: {e}")
+    try:
+        os.rmdir(os.path.dirname(path))
+    except OSError:
+        # not empty yet, or gone already
+        pass
+
+
+async def backup_one(
+    client: pyrogram.Client,
+    message: Optional[pyrogram.types.Message],
+    chat_id,
+    folder: str,
+    month_dir: str,
+    file_path: str,
+    temp_path: str = "",
+    progress: Optional[Callable] = None,
+) -> bool:
+    """Upload one staged file, then remove it locally. True when it is backed up.
+
+    The local file is discarded either way: a failed upload leaves no
+    resumable state, and the message id goes back in the queue instead, so
+    keeping the remnant would only fill the disk this design exists to keep
+    empty.
+    """
+    name = os.path.basename(file_path)
+    try:
+        await upload(
+            client,
+            file_path,
+            caption_for(folder, month_dir, name, chat_id),
+            message,
+            temp_path,
+            progress,
+        )
+    except asyncio.CancelledError:
+        _discard(file_path)
+        raise
+    except Exception as e:
+        logger.error(f"backup of {folder}/{month_dir}/{name} failed: {e}")
+        _discard(file_path)
+        return False
+    _discard(file_path)
+    return True
+
+
 class UploadTracker:
     """Files being uploaded right now, with progress and speed, for the GUI."""
 
@@ -274,11 +288,15 @@ class UploadTracker:
     def start(self, path: str, folder: str, month_dir: str) -> Callable:
         """Register a file; returns the progress callback to hand to pyrogram."""
         now = self.clock()
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
         entry = {
             "chat": folder,
             "month": month_dir,
             "name": os.path.basename(path),
-            "size": os.path.getsize(path),
+            "size": size,
             "sent": 0,
             "speed": 0,
             "_mark_bytes": 0,
@@ -314,14 +332,25 @@ class UploadTracker:
 
 
 class SavedBackup:
-    """Runs the backup passes for every chat with backup_to_saved set."""
+    """Runs the download-upload-delete pipeline for every chat with backup on.
 
-    def __init__(self, app: Any, state_path: str):
+    Chats are handled one at a time. Within a chat, up to
+    ``app.max_backup_task`` files are in flight, which is what bounds the
+    disk: peak usage is that many files, never the channel.
+    """
+
+    def __init__(self, app: Any, state_path: str, download_one: Callable):
         self.app = app
-        self.state = BackupState(state_path)
-        # chat key -> what is being synced right now, for the GUI
-        self.current: Dict[str, str] = {}
+        self.progress = BackupProgress(state_path)
         self.uploads = UploadTracker()
+        # chat key -> what is happening right now, for the GUI
+        self.current: Dict[str, str] = {}
+        # chat key -> how many videos the chat holds, 0 when unknown
+        self.totals: Dict[str, int] = {}
+        # download_one(client, chat_id, message) -> local path, or None
+        # when the message was skipped or could not be downloaded. chat_id
+        # is the key config uses, which may be a username, not message.chat.id
+        self.download_one = download_one
         self._folders: Dict[str, str] = {}
 
     async def _folder(self, client: pyrogram.Client, chat_id) -> str:
@@ -332,87 +361,137 @@ class SavedBackup:
             self._folders[key] = validate_title(chat.title or key)
         return self._folders[key]
 
+    async def _done_set(self, client: pyrogram.Client, chat_id, folder: str) -> Set[int]:
+        """Ids this chat need not look at again.
+
+        The local cache is only trusted as a fast path: when it has no
+        cursor for the chat (fresh install, upgrade, new machine) the set is
+        rebuilt from Saved Messages, which is the real record.
+        """
+        key = str(chat_id)
+        done = self.progress.done(key)
+        if self.progress.cursor(key):
+            return done
+        self.current[key] = "正在检查收藏夹里已有的文件…"
+        remote = await backed_up_ids(client, chat_id, folder)
+        self.progress.extend_sent(key, remote)
+        return done | remote
+
+    def _clear_staging(self, folder: str):
+        """Empty this chat's staging folder before the walk starts.
+
+        Everything a backup chat downloads is deleted once uploaded, so
+        anything still there is a remnant of a killed run. Left alone it
+        would make download_media report "already downloaded" and return no
+        path, and the message would never be uploaded.
+
+        `folder` comes from the channel's own title, which its owner can
+        change at any time, and validate_title does not strip dots: a
+        channel called ".." would otherwise aim this delete at the parent
+        of save_path. Nothing is removed unless it resolves to a direct
+        child of save_path.
+        """
+        base = os.path.realpath(self.app.save_path)
+        root = os.path.realpath(os.path.join(base, folder))
+        if os.path.dirname(root) != base or root == base:
+            logger.warning(
+                f"backup: refusing to clear {root!r}, "
+                f"not a folder directly inside {base!r}"
+            )
+            return
+        if os.path.isdir(root):
+            shutil.rmtree(root, ignore_errors=True)
+
     async def sync_chat(self, client: pyrogram.Client, chat_id, chat_config):
-        """Sync this chat's months up to its backup_end_month, oldest first."""
+        """Walk this chat from its watermark, staging one file at a time."""
+        # pylint: disable = C0415
+        from module.get_chat_history_v2 import get_chat_history_v2
+
         key = str(chat_id)
         folder = await self._folder(client, chat_id)
-        root = os.path.join(self.app.save_path, folder)
-        for month_dir, path in month_dirs(
-            root, self.app.date_format, chat_config.backup_end_month
-        ):
-            names = month_files(path)
-            current = fingerprint(path, names)
-            if self.state.get(key, month_dir) == current:
-                continue
-            uploaded = await remote_names(client, folder, month_dir)
-            uploaded |= self.state.sent_names(key, month_dir)
-            missing = [n for n in names if n not in uploaded]
-            messages = (
-                await source_messages(client, chat_id, missing) if missing else {}
-            )
-            await self._upload_month(
-                client, key, folder, month_dir, path, missing, messages
-            )
-            if not self.app.is_running:
-                return
-            self.state.set(key, month_dir, current)
-            self.current.pop(key, None)
+        self.totals[key] = await video_count(client, chat_id)
+        self._clear_staging(folder)
+        done = await self._done_set(client, chat_id, folder)
+        cursor = self.progress.cursor(key)
 
-    async def _upload_month(
-        self,
-        client,
-        key: str,
-        folder: str,
-        month_dir: str,
-        path: str,
-        names,
-        messages: Dict[int, pyrogram.types.Message],
-    ):
-        """Send the month's files, max_backup_task at a time, in message order.
-
-        One failed file fails the month: the rest are cancelled and the
-        month stays unsynced, so the next pass finds what is still missing.
-        """
         limit = asyncio.Semaphore(max(1, self.app.max_backup_task))
-        done = 0
+        seen: List[int] = []
+        tasks: List[asyncio.Task] = []
 
-        async def send(name: str):
-            nonlocal done
+        async def handle(message):
             async with limit:
                 if not self.app.is_running:
                     return
-                message_id = message_id_of(name)
-                file_path = os.path.join(path, name)
-                progress = self.uploads.start(file_path, folder, month_dir)
+                file_path = await self.download_one(client, chat_id, message)
+                if not file_path:
+                    # skipped for good (oversize, duplicate, no media) or
+                    # failed; either way download_one has recorded which
+                    return
+                month_dir = os.path.basename(os.path.dirname(file_path))
+                self.current[key] = (
+                    f"正在上传 {month_dir}/{os.path.basename(file_path)}"
+                )
+                report = self.uploads.start(file_path, folder, month_dir)
                 try:
-                    await upload(
+                    ok = await backup_one(
                         client,
+                        message,
+                        chat_id,
+                        folder,
+                        month_dir,
                         file_path,
-                        caption_for(folder, month_dir, name),
-                        messages.get(message_id) if message_id is not None else None,
                         self.app.temp_save_path,
-                        progress,
+                        report,
                     )
                 finally:
                     self.uploads.finish(file_path)
-                self.state.add_sent(key, month_dir, name)
-                done += 1
-                self.current[key] = f"{month_dir} {done}/{len(names)}"
-                logger.info(f"backed up {folder}/{month_dir}/{name}")
+                if ok:
+                    self.progress.add_sent(key, message.id)
+                    logger.info(f"backed up {folder}/{month_dir}/{message.id}")
 
-        if names:
-            self.current[key] = f"{month_dir} 0/{len(names)}"
-        tasks = [asyncio.ensure_future(send(name)) for name in names]
+        def advance():
+            """Move the cursor over the leading run of ids that are all done.
+
+            History is walked oldest first, so `seen` is already ascending.
+            Ids at or below the new mark are settled and are dropped, which
+            keeps this O(what is still in flight) rather than O(channel).
+            """
+            mark = watermark(self.progress.done(key), seen)
+            if mark:
+                self.progress.set_cursor(key, mark)
+                del seen[: seen.index(mark) + 1]
+
         try:
-            await asyncio.gather(*tasks)
-        except BaseException:
+            async for message in get_chat_history_v2(  # type: ignore
+                client, chat_id, offset_id=cursor, reverse=True
+            ):
+                if not self.app.is_running:
+                    break
+                if getattr(message, "empty", False):
+                    continue
+                seen.append(message.id)
+                if message.id in done:
+                    advance()
+                    continue
+                tasks.append(asyncio.ensure_future(handle(message)))
+                # keep the task list from growing with the channel
+                if len(tasks) >= self.app.max_backup_task * 4:
+                    await asyncio.gather(*tasks)
+                    tasks = []
+                    advance()
+            if tasks:
+                await asyncio.gather(*tasks)
+                tasks = []
+        finally:
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            advance()
+            self.current.pop(key, None)
 
-    async def run(self, client: pyrogram.Client, finished: Callable[[], bool]):
-        """Pass over every chat until the download run is finished or stopped."""
+    async def run(self, client: pyrogram.Client):
+        """One pass over every chat with backup on, one chat at a time."""
         if self.app.file_path_prefix[:2] != ["chat_title", "media_datetime"]:
             if any(c.backup_to_saved for c in self.app.chat_download_config.values()):
                 logger.warning(
@@ -420,33 +499,34 @@ class SavedBackup:
                     "with chat_title, media_datetime; skipped"
                 )
             return
-        while self.app.is_running:
-            last_pass = finished()
-            for chat_id, chat_config in list(self.app.chat_download_config.items()):
-                if not chat_config.backup_to_saved or not self.app.is_running:
-                    continue
-                try:
-                    await self.sync_chat(client, chat_id, chat_config)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:
-                    logger.exception(f"backup of {chat_id} failed: {e}")
-                finally:
-                    self.current.pop(str(chat_id), None)
-            if last_pass:
-                return
-            await asyncio.sleep(PASS_INTERVAL)
+        for chat_id, chat_config in list(self.app.chat_download_config.items()):
+            if not chat_config.backup_to_saved or not self.app.is_running:
+                continue
+            try:
+                await self.sync_chat(client, chat_id, chat_config)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.exception(f"backup of {chat_id} failed: {e}")
+            finally:
+                self.current.pop(str(chat_id), None)
+
+    def record_skip(self, chat_id, message_id: int):
+        """Never look at this message again (oversize, duplicate, no media)."""
+        self.progress.add_skipped(str(chat_id), message_id)
 
     def status(self) -> Dict[str, Dict[str, Any]]:
-        """{chat key: {"synced": [month folders], "current": text}} for the GUI."""
-        return {
-            str(chat_id): {
-                "synced": self.state.synced(str(chat_id)),
-                "current": self.current.get(str(chat_id), ""),
-            }
-            for chat_id, c in self.app.chat_download_config.items()
-            if c.backup_to_saved
-        }
+        """Per-chat backup progress, for the GUI."""
+        result = {}
+        for chat_id, config in self.app.chat_download_config.items():
+            if not config.backup_to_saved:
+                continue
+            key = str(chat_id)
+            counts = self.progress.counts(key)
+            counts["current"] = self.current.get(key, "")
+            counts["total"] = self.totals.get(key, 0)
+            result[key] = counts
+        return result
 
     def upload_status(self) -> Dict[str, Any]:
         """Files being uploaded, for the GUI's uploading tab."""
