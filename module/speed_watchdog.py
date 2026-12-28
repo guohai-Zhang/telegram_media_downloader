@@ -13,6 +13,33 @@ from loguru import logger
 from module.app import Application
 from module.download_stat import get_downloaded_bytes, has_active_download
 
+_original_restart = pyrogram.session.Session.restart
+
+
+async def _serialized_restart(self):
+    """Session.restart, but never two at once on the same session.
+
+    pyrogram's restart is stop() then start() with no guard, and its
+    recv_worker reads whichever connection `self.connection` names when it
+    runs. When the connection drops, pyrogram schedules a restart of its own;
+    if the watchdog restarts the same session meanwhile, the two start()
+    calls interleave, both recv_workers end up reading the last connection
+    assigned, and every read fails with "read() called while another
+    coroutine is already waiting for incoming data" -- the session never
+    recovers. A restart already under way yields a fresh connection anyway,
+    so a second request is dropped rather than queued.
+    """
+    lock = self.__dict__.setdefault("_tmd_restart_lock", asyncio.Lock())
+    if lock.locked():
+        logger.debug("session restart already in progress, skipped")
+        return
+    async with lock:
+        await _original_restart(self)
+
+
+# patched on the class so pyrogram's own restarts take the lock too
+pyrogram.session.Session.restart = _serialized_restart
+
 
 def should_reconnect(speed: float, min_speed: float, active: bool) -> bool:
     """Whether the last window was slow enough to warrant a reconnect.
