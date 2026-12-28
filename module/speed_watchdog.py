@@ -22,26 +22,6 @@ from module.app import Application
 from module.download_stat import get_downloaded_bytes, has_active_download
 from module.fast_download import pooled_sessions
 
-# a reconnect counts as having helped when it lifts the speed by this much.
-# An absolute target (back above min_speed) would never be reached on a link
-# that is simply slow, so every reconnect there would look like a failure.
-IMPROVED_RATIO = 1.5
-# the slowest the watchdog ever samples, as a multiple of the configured window
-MAX_BACKOFF_FACTOR = 8
-
-
-def next_window(window: int, consecutive: int, improved: bool) -> int:
-    """How long to wait before the next sample.
-
-    Args:
-        window: the configured window in seconds.
-        consecutive: reconnects so far that did not improve the speed.
-        improved: whether the last reconnect improved the speed.
-    """
-    if improved:
-        return window
-    return min(window * 2**consecutive, window * MAX_BACKOFF_FACTOR)
-
 _original_restart = pyrogram.session.Session.restart
 
 
